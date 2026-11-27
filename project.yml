@@ -10,6 +10,11 @@
 
 name: DualCast
 
+packages:
+  HaishinKit:
+    url: https://github.com/HaishinKit/HaishinKit.swift
+    from: "2.3.2"
+
 options:
   bundleIdPrefix: com.woodseedigi
   deploymentTarget:
@@ -155,6 +160,10 @@ targets:
           - "$(inherited)"
           - "@executable_path/../Frameworks"
     dependencies:
+      - package: HaishinKit
+        product: HaishinKit
+      - package: HaishinKit
+        product: RTMPHaishinKit
       - framework: Vendor/NDI/libndi.dylib
         embed: true
         codeSign: true

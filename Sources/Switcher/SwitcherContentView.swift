@@ -11,6 +11,11 @@ import SwiftUI
 struct SwitcherContentView: View {
     @Environment(SwitcherManager.self) private var manager
     @StateObject private var cameraManager = CameraExtensionManager.shared
+    @State private var showingAddDestination = false
+    @State private var newName = ""
+    @State private var newServer = ""
+    @State private var newKey = ""
+    @State private var newBitrate = "6000"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -53,10 +58,13 @@ struct SwitcherContentView: View {
 
             controls
             Divider()
+            streamingSection
+            Divider()
             footer
         }
         .padding(18)
         .frame(minWidth: 720)
+        .sheet(isPresented: $showingAddDestination) { addDestinationSheet }
     }
 
     private var virtualCameraBanner: some View {
@@ -195,6 +203,86 @@ struct SwitcherContentView: View {
                 .disabled(!manager.ndiAvailable)
             }
         }
+    }
+
+    private var streamingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Stream Destinations", systemImage: "broadcast")
+                    .font(.headline)
+                Spacer()
+                Button("Start All") { Task { await manager.streaming.startAll() } }
+                    .disabled(!manager.isRunning)
+                Button("Stop All") { Task { await manager.streaming.stopAll() } }
+            }
+
+            ForEach(manager.streaming.destinations) { destination in
+                HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(
+                        get: { destination.isEnabled },
+                        set: { manager.streaming.setEnabled($0, for: destination.id) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(destination.name).font(.callout.weight(.semibold))
+                        Text(destination.serverURL).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(destination.status)
+                        .font(.caption)
+                        .foregroundStyle(destination.isLive ? .green : .secondary)
+                    if destination.isLive {
+                        Button("Stop") { Task { await manager.streaming.stop(id: destination.id) } }
+                    } else {
+                        Button("Start") { Task { await manager.streaming.start(id: destination.id) } }
+                            .disabled(!manager.isRunning)
+                    }
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
+            }
+
+            if let error = manager.streaming.lastError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+
+            Button("Add Destination") { showingAddDestination = true }
+                .font(.caption)
+        }
+    }
+
+    private var addDestinationSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("New Stream Destination").font(.title3.bold())
+            TextField("Name (e.g. Twitch)", text: $newName)
+            TextField("RTMP server URL", text: $newServer)
+            SecureField("Stream key (stored in Keychain)", text: $newKey)
+            TextField("Bitrate kbps", text: $newBitrate)
+            HStack {
+                Spacer()
+                Button("Cancel") { showingAddDestination = false }
+                Button("Add") {
+                    do {
+                        try manager.streaming.addDestination(
+                            name: newName,
+                            serverURL: newServer,
+                            streamKey: newKey,
+                            bitrateKbps: Int(newBitrate) ?? 6000
+                        )
+                        newName = ""; newServer = ""; newKey = ""
+                        showingAddDestination = false
+                    } catch {
+                        manager.streaming.lastError = error.localizedDescription
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(newName.isEmpty || newServer.isEmpty || newKey.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 
     private var footer: some View {

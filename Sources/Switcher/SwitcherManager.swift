@@ -60,6 +60,9 @@ final class SwitcherManager {
     private(set) var syphonHasClients = 0
     var errorMessage: String?
 
+    /// Multi-destination RTMP streaming fed from the active programme slot.
+    let streaming = StreamingManager()
+
     // MARK: - Internals
 
     private let finder = NDIFinder()
@@ -218,7 +221,12 @@ final class SwitcherManager {
             self?.handleReceiverStatus(slot: slot, status: status)
         }
         engine.onActiveAudioFrame = { [weak self] frame in
-            self?.handleActiveAudioFrame(frame)
+            guard let self else { return }
+            self.handleActiveAudioFrame(frame)
+            self.streaming.publish(audio: frame)
+        }
+        engine.onActiveVideoFrame = { [weak self] frame in
+            self?.streaming.publish(video: frame)
         }
     }
 
