@@ -17,6 +17,18 @@ final class NDISampleBufferConverter: @unchecked Sendable {
     private let lock = NSLock()
     private var audioBytes: [Float] = []
 
+    /// The pixel-buffer copy below assumes 4 bytes per pixel in BGRA order.
+    /// Other NDI formats (UYVY, P216, ...) must be rejected rather than
+    /// silently producing a corrupt or blank programme feed.
+    private static let bgraFourCC: UInt32 =
+        UInt32(Character("B").asciiValue!) |
+        (UInt32(Character("G").asciiValue!) << 8) |
+        (UInt32(Character("R").asciiValue!) << 16) |
+        (UInt32(Character("A").asciiValue!) << 24)
+
+    private var warnedVideoFourCCs: Set<UInt32> = []
+    private var loggedVideoFormat = false
+
     // MARK: - Video
 
     func videoSample(from frame: UnsafePointer<NDIlib_video_frame_v2_t>) -> CMSampleBuffer? {
@@ -24,6 +36,31 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         let height = Int(ndilib_video_height(frame))
         guard width > 0, height > 0,
               let source = ndilib_video_data(frame) else { return nil }
+
+        let fourCC = frame.pointee.FourCC
+        guard fourCC == Self.bgraFourCC else {
+            let firstWarning = lock.withLock { warnedVideoFourCCs.insert(fourCC).inserted }
+            if firstWarning {
+                NSLog(
+                    "[Streaming] Unsupported NDI video FourCC 0x%08X (expected BGRA 0x%08X) — dropping frames",
+                    fourCC, Self.bgraFourCC
+                )
+            }
+            return nil
+        }
+
+        let shouldLogFormat = lock.withLock { () -> Bool in
+            if loggedVideoFormat { return false }
+            loggedVideoFormat = true
+            return true
+        }
+        if shouldLogFormat {
+            NSLog(
+                "[Streaming] NDI video format: %d x %d, FourCC 0x%08X, fps %d/%d",
+                width, height, fourCC,
+                Int(frame.pointee.frame_rate_N), Int(frame.pointee.frame_rate_D)
+            )
+        }
 
         let sourceStride = Int(ndilib_video_stride(frame))
         guard sourceStride >= width * 4 else { return nil }

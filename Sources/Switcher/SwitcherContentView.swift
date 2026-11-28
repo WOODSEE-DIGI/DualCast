@@ -16,6 +16,8 @@ struct SwitcherContentView: View {
     @State private var newServer = ""
     @State private var newKey = ""
     @State private var newBitrate = "6000"
+    @State private var editingDestination: StreamingDestination?
+    @State private var editingKey = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -65,6 +67,7 @@ struct SwitcherContentView: View {
         .padding(18)
         .frame(minWidth: 720)
         .sheet(isPresented: $showingAddDestination) { addDestinationSheet }
+        .sheet(item: $editingDestination) { destination in editKeySheet(for: destination) }
     }
 
     private var virtualCameraBanner: some View {
@@ -233,6 +236,15 @@ struct SwitcherContentView: View {
                     Text(destination.status)
                         .font(.caption)
                         .foregroundStyle(destination.isLive ? .green : .secondary)
+                    Button {
+                        editingKey = ""
+                        editingDestination = destination
+                    } label: {
+                        Image(systemName: "key.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Set or replace the stream key for \(destination.name)")
                     if destination.isLive {
                         Button("Stop") { Task { await manager.streaming.stop(id: destination.id) } }
                     } else {
@@ -279,6 +291,33 @@ struct SwitcherContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(newName.isEmpty || newServer.isEmpty || newKey.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+
+    private func editKeySheet(for destination: StreamingDestination) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Stream Key — \(destination.name)").font(.title3.bold())
+            Text(destination.serverURL)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            SecureField("New stream key (stored in Keychain)", text: $editingKey)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { editingDestination = nil }
+                Button("Save") {
+                    do {
+                        try manager.streaming.updateKey(editingKey, for: destination.id)
+                        manager.streaming.lastError = nil
+                        editingDestination = nil
+                    } catch {
+                        manager.streaming.lastError = error.localizedDescription
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(editingKey.isEmpty)
             }
         }
         .padding(20)

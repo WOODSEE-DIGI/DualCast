@@ -118,7 +118,13 @@ private final class DestinationEngine: @unchecked Sendable {
     private let streamKey: String
     private let videoSettings: VideoCodecSettings
 
-    init(destination: StreamingDestination, streamKey: String, width: Int, height: Int) throws {
+    init(
+        destination: StreamingDestination,
+        streamKey: String,
+        width: Int,
+        height: Int,
+        frameRate: Double
+    ) throws {
         self.serverURL = destination.serverURL
         self.streamKey = streamKey
         connection = RTMPConnection()
@@ -131,7 +137,7 @@ private final class DestinationEngine: @unchecked Sendable {
             profileLevel: kVTProfileLevel_H264_High_AutoLevel as String,
             maxKeyFrameIntervalDuration: 2,
             isHardwareAcceleratedEnabled: true,
-            expectedFrameRate: 30
+            expectedFrameRate: frameRate
         )
 
         let (videoStream, videoContinuation) = AsyncStream<CMSampleBuffer>.makeStream()
@@ -174,6 +180,13 @@ private final class StreamFanout: @unchecked Sendable {
     private let lock = NSLock()
     private var engines: [UUID: DestinationEngine] = [:]
     private(set) var videoSize = CGSize(width: 1920, height: 1080)
+    private(set) var frameRate = 30.0
+
+    /// Consistent snapshot for engine creation — capture threads update these
+    /// while streams are being started.
+    func currentFormat() -> (size: CGSize, fps: Double) {
+        lock.withLock { (videoSize, frameRate) }
+    }
 
     func set(_ engine: DestinationEngine, for id: UUID) {
         lock.withLock { engines[id] = engine }
@@ -193,6 +206,11 @@ private final class StreamFanout: @unchecked Sendable {
 
     func updateVideoSize(_ size: CGSize) {
         lock.withLock { videoSize = size }
+    }
+
+    func updateFrameRate(_ fps: Double) {
+        guard fps.isFinite, fps > 0 else { return }
+        lock.withLock { frameRate = fps }
     }
 }
 
@@ -277,11 +295,13 @@ final class StreamingManager {
             return
         }
         do {
+            let format = fanout.currentFormat()
             let engine = try DestinationEngine(
                 destination: destinations[index],
                 streamKey: key,
-                width: Int(fanout.videoSize.width),
-                height: Int(fanout.videoSize.height)
+                width: Int(format.size.width),
+                height: Int(format.size.height),
+                frameRate: format.fps
             )
             fanout.set(engine, for: id)
             destinations[index].status = "Connecting…"
@@ -313,6 +333,11 @@ final class StreamingManager {
             width: Int(ndilib_video_width(frame)),
             height: Int(ndilib_video_height(frame))
         ))
+        let fpsNumerator = Int(frame.pointee.frame_rate_N)
+        let fpsDenominator = Int(frame.pointee.frame_rate_D)
+        if fpsNumerator > 0, fpsDenominator > 0 {
+            fanout.updateFrameRate(Double(fpsNumerator) / Double(fpsDenominator))
+        }
         for engine in fanout.allEngines() { engine.enqueue(video: sample) }
     }
 
