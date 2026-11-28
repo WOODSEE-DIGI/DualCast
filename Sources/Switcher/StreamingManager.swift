@@ -153,8 +153,19 @@ private final class DestinationEngine: @unchecked Sendable {
     func start() async throws {
         try await stream.setVideoSettings(videoSettings)
         try await stream.setAudioSettings(AudioCodecSettings(bitRate: 160_000, sampleRate: 48_000))
-        try await connection.connect(serverURL)
-        try await stream.publish(streamKey)
+        let connectResponse = try await connection.connect(serverURL)
+        try rejectIfNeeded(connectResponse, operation: "connect")
+        let publishResponse = try await stream.publish(streamKey)
+        try rejectIfNeeded(publishResponse, operation: "publish")
+    }
+
+    /// HaishinKit reports some RTMP rejections (bad key, wrong server) in the
+    /// response status rather than by throwing.
+    private func rejectIfNeeded(_ response: RTMPResponse, operation: String) throws {
+        guard let status = response.status, status.level == "error" else { return }
+        throw StreamingManager.StreamingError.rtmpRejected(
+            "\(operation) rejected: \(status.code) — \(status.description)"
+        )
     }
 
     func stop() async {
@@ -164,8 +175,8 @@ private final class DestinationEngine: @unchecked Sendable {
         audioTask?.cancel()
         videoTask = nil
         audioTask = nil
-        try? await stream.close()
-        try? await connection.close()
+        _ = try? await stream.close()
+        _ = try? await connection.close()
     }
 
     func enqueue(video sample: CMSampleBuffer) { videoContinuation.yield(sample) }
@@ -355,9 +366,11 @@ final class StreamingManager {
 
     enum StreamingError: LocalizedError {
         case incomplete
+        case rtmpRejected(String)
         var errorDescription: String? {
             switch self {
             case .incomplete: return "Name, server URL and stream key are all required."
+            case .rtmpRejected(let message): return message
             }
         }
     }
