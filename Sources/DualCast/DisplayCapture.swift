@@ -123,7 +123,7 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
             framesPerSecond: configuration.framesPerSecond,
             // Audio is forwarded from SCK in irregular chunks; do not ask NDI
             // to clock it. Free-running audio stays in sync via synthesized
-            // timecodes and avoids receivers (e.g. Ecamm) dropping the stream.
+            // timecodes and avoids receivers (e.g. OBS) dropping the stream.
             clockAudio: false
         )
 
@@ -474,7 +474,7 @@ extension DisplayCapture: SCStreamOutput {
 // MARK: - Audio frame buffer
 
 /// Accumulates planar Float32 samples and emits complete NDI-sized frames.
-/// NDI receivers (especially Ecamm) are happiest when audio arrives in chunks
+/// NDI receivers (especially OBS) are happiest when audio arrives in chunks
 /// that match the video frame cadence. SCK delivers arbitrary chunks, so we
 /// buffer them and send one frame worth at a time.
 private final class AudioFrameBuffer: @unchecked Sendable {

@@ -39,4 +39,4 @@ chmod -R 755 "$HAL_DIR/DualCastAudioDriver.driver"
 echo "Restarting coreaudiod..."
 killall coreaudiod 2>/dev/null || true
 
-echo "Done. DualCast Audio should appear in System Settings > Sound and in Ecamm."
+echo "Done. DualCast Audio should appear in System Settings > Sound and in OBS."

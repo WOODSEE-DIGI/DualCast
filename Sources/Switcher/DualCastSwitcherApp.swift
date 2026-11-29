@@ -4,7 +4,7 @@
 //
 //  NDI-to-NDI relay: receives the two DualCast display streams and
 //  re-broadcasts the selected one as a single NDI source ("DualCast
-//  Active Display") for Ecamm Live. Switch with ⌃⌥⌘1 / ⌃⌥⌘2 / ⌃⌥⌘3
+//  Active Display") for OBS or any NDI receiver. Switch with ⌃⌥⌘1 / ⌃⌥⌘2 / ⌃⌥⌘3
 //  (Stream Deck "Hotkey" actions trigger these globally).
 //
 

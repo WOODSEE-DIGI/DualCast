@@ -5,8 +5,8 @@
 # DualCast
 
 Dual-display NDI screen capture for macOS — send two displays as separate NDI
-sources over your network. Works with any NDI-capable receiver (Ecamm Live,
-OBS, NDI Studio Monitor, etc.) with no extra software required.
+sources over your network. Works with any NDI-capable receiver (OBS,
+NDI Studio Monitor, etc.) with no extra software required.
 
 [**Download DualCast 0.4.0**](https://github.com/WOODSEE-DIGI/DualCast/releases/download/v0.4.0/DualCast-0.4.0.dmg) · [License](LICENSE) · [Source on GitHub](https://github.com/WOODSEE-DIGI/DualCast)
 
@@ -16,9 +16,9 @@ OBS, NDI Studio Monitor, etc.) with no extra software required.
 
 ```
 ┌──────────────┐   2× NDI 1440p30   ┌───────────────────┐
-│   DualCast   │ ─────────────────► │  Ecamm Live /     │
-│ (coding Mac) │  Studio Display +  │  OBS / NDI Studio │
-│              │       BenQ         │  Monitor / etc.   │
+│   DualCast   │ ─────────────────► │  OBS / NDI Studio │
+│ (coding Mac) │  Studio Display +  │  Monitor / etc.   │
+│              │       BenQ         │                   │
 └──────────────┘                    └───────────────────┘
 ```
 
@@ -36,7 +36,7 @@ OBS, NDI Studio Monitor, etc.) with no extra software required.
 The repo also includes **DualCast Switcher** — a lightweight companion app
 for streaming Macs that receives both NDI sources and re-broadcasts the
 selected one as a single output. This is **not required** if your receiver
-(Ecamm Live, OBS, etc.) can subscribe to multiple NDI sources directly.
+(OBS, NDI Studio Monitor, etc.) can subscribe to multiple NDI sources directly.
 
 The Switcher adds Stream Deck hotkey switching (⌃⌥⌘1 / ⌃⌥⌘2 / ⌃⌥⌘3)
 and is useful when your streaming software can only see one NDI source at a
@@ -48,9 +48,9 @@ time.
 
 ```
 ┌──────────────┐   2× NDI 1440p30   ┌───────────────────┐   1× NDI   ┌───────────┐
-│   DualCast   │ ─────────────────► │ DualCast Switcher │ ─────────► │  Ecamm /  │
-│ (coding Mac) │  Studio Display +  │  (streaming Mac)  │  selected  │ OBS / any │
-│              │       BenQ         │   ⌃⌥⌘1 / ⌃⌥⌘2     │   source   │ NDI input │
+│   DualCast   │ ─────────────────► │ DualCast Switcher │ ─────────► │   OBS /   │
+│ (coding Mac) │  Studio Display +  │  (streaming Mac)  │  selected  │ any NDI   │
+│              │       BenQ         │   ⌃⌥⌘1 / ⌃⌥⌘2     │   source   │ input     │
 └──────────────┘                    └───────────────────┘            └───────────┘
 ```
 
@@ -59,7 +59,7 @@ time.
 - macOS 14.0 or later, Apple Silicon or Intel
 - Both Macs on the same (preferably gigabit, wired) network
 - Screen Recording permission on the Mac running DualCast
-- Any NDI-capable receiver: Ecamm Live, OBS + obs-ndi/DistroAV,
+- Any NDI-capable receiver: OBS + obs-ndi/DistroAV,
   NDI Studio Monitor, …
 
 ## Setup
@@ -68,8 +68,8 @@ time.
    press **Start All**. Each display appears on the network as
    `YOURMAC (DualCast <Display Name>)`.
 2. **Streaming software:** add each DualCast source directly as an NDI input.
-   No extra software needed — Ecamm Live, OBS, and NDI Studio Monitor all
-   support multiple NDI sources natively.
+   No extra software needed — OBS and NDI Studio Monitor both support
+   multiple NDI sources natively.
 
 ### With DualCast Switcher (optional)
 

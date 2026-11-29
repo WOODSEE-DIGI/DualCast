@@ -4,7 +4,7 @@
 //
 //  Stream source for one virtual camera. Receives its assigned NDI source
 //  directly in the extension process, scales frames to 1280x720 BGRA, and
-//  forwards them to the CMIO client (Ecamm Live, etc.).
+//  forwards them to the CMIO client (OBS, etc.).
 //
 
 import Accelerate
@@ -27,7 +27,7 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
     private var lastDiscoveredSources: [NDISourceInfo] = []
     private var assignmentWatchTask: Task<Void, Never>?
 
-    // 1280x720 BGRA @ 30 fps — widely supported by Ecamm/OBS/etc.
+    // 1280x720 BGRA @ 30 fps — widely supported by OBS and other CMIO clients.
     static let width: Int32 = 1280
     static let height: Int32 = 720
     static let fps: Int32 = 30

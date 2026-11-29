@@ -77,7 +77,7 @@ struct SwitcherContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Virtual Cameras")
                     .font(.callout.weight(.semibold))
-                Text("Exposes Slot A and Slot B to Ecamm as separate webcams")
+                Text("Exposes Slot A and Slot B to OBS as separate webcams")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -153,16 +153,16 @@ struct SwitcherContentView: View {
                 .font(.title)
             VStack(alignment: .leading, spacing: 2) {
                 Text("DualCast Switcher").font(.title2).bold()
-                Text("Relays the active input as one NDI source for Ecamm")
+                Text("Relays the active input as a single NDI output")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             if manager.isRunning {
                 if manager.outputOnProgram {
-                    badge("LIVE IN ECAMM", .red)
+                    badge("ON AIR", .red)
                 } else if manager.outputOnPreview {
-                    badge("ECAMM PREVIEW", .green)
+                    badge("PREVIEW", .green)
                 }
                 Label(
                     "\(manager.outputReceivers) receiver\(manager.outputReceivers == 1 ? "" : "s")",
@@ -329,7 +329,7 @@ struct SwitcherContentView: View {
             Text("Stream Deck setup: add “Hotkey” actions ⌃⌥⌘1 (Slot A) and ⌃⌥⌘2 (Slot B) — they work globally, no plugin needed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("Ecamm: add “\(manager.outputName)” as the single NDI camera; switching happens upstream here.")
+            Text("OBS: add “\(manager.outputName)” as an NDI source (or select a virtual camera); switching happens upstream here.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

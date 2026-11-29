@@ -3,7 +3,7 @@
 //  DualCastCameraExtension
 //
 //  CoreMediaIO provider source that exposes two virtual cameras. Each camera
-//  is an independent NDI receiver so Ecamm Live can see and switch between
+//  is an independent NDI receiver so OBS can see and switch between
 //  them as ordinary webcams.
 //
 

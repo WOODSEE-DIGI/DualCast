@@ -2,7 +2,7 @@
 //  CameraExtensionManager.swift
 //  DualCast Switcher
 //
-//  Activates the embedded CoreMediaIO camera extension so Ecamm Live can see
+//  Activates the embedded CoreMediaIO camera extension so OBS can see
 //  the virtual cameras. The extension runs as a separate process and receives
 //  NDI directly; the host app only needs to activate it once.
 //

@@ -6,7 +6,7 @@
 #                      as an independent NDI source.
 #   DualCastSwitcher  (relay, runs on the streaming Mac) — receives both
 #                      sources and re-broadcasts the selected one as a
-#                      single NDI output for Ecamm Live.
+#                      single NDI output for OBS or any NDI receiver.
 
 name: DualCast
 
