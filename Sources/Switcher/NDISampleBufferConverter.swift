@@ -14,6 +14,7 @@ import Foundation
 
 final class NDISampleBufferConverter: @unchecked Sendable {
     private var pixelBufferPool: CVPixelBufferPool?
+    private var poolSize = CGSize.zero
     private let lock = NSLock()
     private var audioBytes: [Float] = []
 
@@ -36,6 +37,11 @@ final class NDISampleBufferConverter: @unchecked Sendable {
 
     private var warnedVideoFourCCs: Set<UInt32> = []
     private var loggedVideoFormat = false
+    private var cachedVideoFormat: CMFormatDescription?
+    private var cachedVideoSize = CGSize.zero
+    private var cachedAudioFormat: CMFormatDescription?
+    private var cachedAudioSampleRate: Int32 = 0
+    private var cachedAudioChannels: Int = 0
 
     // MARK: - Video
 
@@ -46,8 +52,7 @@ final class NDISampleBufferConverter: @unchecked Sendable {
               let source = ndilib_video_data(frame) else { return nil }
 
         let fourCC = frame.pointee.FourCC
-        let isBGRX = fourCC == Self.bgrxFourCC
-        guard fourCC == Self.bgraFourCC || isBGRX else {
+        guard fourCC == Self.bgraFourCC || fourCC == Self.bgrxFourCC else {
             let firstWarning = lock.withLock { warnedVideoFourCCs.insert(fourCC).inserted }
             if firstWarning {
                 NSLog(
@@ -74,9 +79,15 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         let sourceStride = Int(ndilib_video_stride(frame))
         guard sourceStride >= width * 4 else { return nil }
 
+        let bufferSize = CGSize(width: width, height: height)
         guard let pixelBuffer = lock.withLock({ () -> CVPixelBuffer? in
-            guard let pool = pixelBufferPool ?? makePool(width: width, height: height),
-                  let buffer = acquireBuffer(from: pool, width: width, height: height) else {
+            let pool: CVPixelBufferPool?
+            if let existing = pixelBufferPool, poolSize == bufferSize {
+                pool = existing
+            } else {
+                pool = makePool(width: width, height: height)
+            }
+            guard let pool, let buffer = acquireBuffer(from: pool, width: width, height: height) else {
                 return nil
             }
             return buffer
@@ -87,24 +98,27 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         guard let destination = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let destinationStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         for row in 0..<height {
-            let rowDestination = destination.advanced(by: row * destinationStride)
-            rowDestination.copyMemory(
+            destination.advanced(by: row * destinationStride).copyMemory(
                 from: source.advanced(by: row * sourceStride),
                 byteCount: width * 4
             )
-            // BGRX's X byte is undefined; make the destination alpha opaque.
-            if isBGRX {
-                let bytes = rowDestination.assumingMemoryBound(to: UInt8.self)
-                for pixel in 0..<width { bytes[pixel * 4 + 3] = 255 }
-            }
         }
 
-        var format: CMFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &format
-        ) == kCVReturnSuccess, let format else { return nil }
+        // The format description depends only on size/pixel format, not on
+        // pixel content. Rebuilding it per frame is very expensive at 60 fps
+        // and was starving the NDI receive loop.
+        let size = CGSize(width: width, height: height)
+        if cachedVideoFormat == nil || cachedVideoSize != size {
+            var format: CMFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &format
+            ) == kCVReturnSuccess, let format else { return nil }
+            cachedVideoFormat = format
+            cachedVideoSize = size
+        }
+        guard let format = cachedVideoFormat else { return nil }
 
         let timestamp = CMTime(
             value: Int64(frame.pointee.timestamp),
@@ -127,8 +141,9 @@ final class NDISampleBufferConverter: @unchecked Sendable {
     }
 
     private func makePool(width: Int, height: Int) -> CVPixelBufferPool? {
+        // No IOSurface: VideoToolbox does not require it for input pixel
+        // buffers, and creating one per frame is needlessly expensive.
         let options: [CFString: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey: [:],
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey: width,
             kCVPixelBufferHeightKey: height,
@@ -141,26 +156,16 @@ final class NDISampleBufferConverter: @unchecked Sendable {
             &pool
         ) == kCVReturnSuccess else { return nil }
         pixelBufferPool = pool
+        poolSize = CGSize(width: width, height: height)
         return pool
     }
 
     private func acquireBuffer(from pool: CVPixelBufferPool, width: Int, height: Int) -> CVPixelBuffer? {
-        if pixelBufferPool == nil || poolSizeMismatch(pool, width: width, height: height) {
-            guard let fresh = makePool(width: width, height: height) else { return nil }
-            var pixelBuffer: CVPixelBuffer?
-            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, fresh, &pixelBuffer) == kCVReturnSuccess else { return nil }
-            return pixelBuffer
-        }
         var pixelBuffer: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer) == kCVReturnSuccess else { return nil }
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer) == kCVReturnSuccess else {
+            return nil
+        }
         return pixelBuffer
-    }
-
-    private func poolSizeMismatch(_ pool: CVPixelBufferPool, width: Int, height: Int) -> Bool {
-        let attrs = CVPixelBufferPoolGetPixelBufferAttributes(pool) as? [CFString: Any] ?? [:]
-        let poolWidth = attrs[kCVPixelBufferWidthKey] as? Int ?? 0
-        let poolHeight = attrs[kCVPixelBufferHeightKey] as? Int ?? 0
-        return poolWidth != width || poolHeight != height
     }
 
     // MARK: - Audio
@@ -226,17 +231,23 @@ final class NDISampleBufferConverter: @unchecked Sendable {
             mBitsPerChannel: UInt32(MemoryLayout<Float>.size * 8),
             mReserved: 0
         )
-        var format: CMFormatDescription?
-        guard CMAudioFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            asbd: &asbd,
-            layoutSize: 0,
-            layout: nil,
-            magicCookieSize: 0,
-            magicCookie: nil,
-            extensions: nil,
-            formatDescriptionOut: &format
-        ) == noErr, let format else { return nil }
+        if cachedAudioFormat == nil || cachedAudioSampleRate != sampleRate || cachedAudioChannels != channels {
+            var format: CMFormatDescription?
+            guard CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &format
+            ) == noErr, let format else { return nil }
+            cachedAudioFormat = format
+            cachedAudioSampleRate = sampleRate
+            cachedAudioChannels = channels
+        }
+        guard let format = cachedAudioFormat else { return nil }
 
         let timestamp = CMTime(value: Int64(frame.pointee.timestamp), timescale: 1_000_000)
         var timing = CMSampleTimingInfo(
