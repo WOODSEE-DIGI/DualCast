@@ -235,9 +235,22 @@ final class StreamingManager {
     private let fanout = StreamFanout()
     private let converter = NDISampleBufferConverter()
 
+    /// Stable IDs are essential: Keychain entries are keyed by destination
+    /// UUID, so freshly generated IDs on every launch would orphan keys.
+    private static let twitchID = UUID(uuidString: "A1B2C3D4-0000-4000-8000-000000000001") ?? UUID()
+    private static let youtubeID = UUID(uuidString: "A1B2C3D4-0000-4000-8000-000000000002") ?? UUID()
+
     static let defaults: [StreamingDestination] = [
-        StreamingDestination(name: "Twitch", serverURL: "rtmp://live.twitch.tv/app"),
-        StreamingDestination(name: "YouTube", serverURL: "rtmp://a.rtmp.youtube.com/live2"),
+        StreamingDestination(
+            id: twitchID,
+            name: "Twitch",
+            serverURL: "rtmp://live.twitch.tv/app"
+        ),
+        StreamingDestination(
+            id: youtubeID,
+            name: "YouTube",
+            serverURL: "rtmp://a.rtmp.youtube.com/live2"
+        ),
     ]
 
     init() {
@@ -246,6 +259,7 @@ final class StreamingManager {
             destinations = decoded.map { var d = $0; d.isLive = false; d.status = "Idle"; return d }
         } else {
             destinations = Self.defaults
+            persist()
         }
     }
 

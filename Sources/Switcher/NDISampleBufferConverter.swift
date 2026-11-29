@@ -136,8 +136,8 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         var pool: CVPixelBufferPool?
         guard CVPixelBufferPoolCreate(
             kCFAllocatorDefault,
-            options as CFDictionary,
-            nil,
+            nil,                     // pool-level attributes
+            options as CFDictionary, // pixel-buffer attributes (required)
             &pool
         ) == kCVReturnSuccess else { return nil }
         pixelBufferPool = pool
