@@ -110,35 +110,44 @@ final class SwitcherManager {
             finder.start()
         }
 
-        // Auto-start when both slots already have assignments; discovery may
-        // not have found the sources yet, so retry on each source-list change.
-        if !isRunning, bothSlotsAssigned {
+        // Auto-start when at least one slot has an assignment; discovery may
+        // not have found the source yet, so retry on each source-list change.
+        if !isRunning, hasAssignedSource {
             autoStartWanted = true
             await start()
         }
     }
 
-    var bothSlotsAssigned: Bool {
-        slotSourceNames.allSatisfy { !$0.isEmpty }
+    /// The Switcher is also used with a single OBS NDI feed, so one assigned
+    /// slot is enough. Unassigned or temporarily missing slots are skipped and
+    /// picked up later by `attemptReconnect` when their source appears.
+    var hasAssignedSource: Bool {
+        slotSourceNames.contains { !$0.isEmpty }
+    }
+
+    private var assignedSlotCount: Int {
+        slotSourceNames.filter { !$0.isEmpty }.count
     }
 
     // MARK: - Engine lifecycle
 
     func start() async {
         guard !isRunning else { return }
-        guard bothSlotsAssigned else {
-            errorMessage = "Assign a source to both slots first."
+        guard hasAssignedSource else {
+            errorMessage = "Assign a source to at least one slot first."
             return
         }
 
         var slots: [Int: NDISourceInfo] = [:]
         for slot in 0..<RelayEngine.slotCount {
             let wanted = slotSourceNames[slot]
-            guard let match = discoveredSources.first(where: { $0.name == wanted }) else {
-                errorMessage = "Source not found: \(wanted). Start DualCast on the sending Mac, then try again."
-                return
-            }
+            guard !wanted.isEmpty,
+                  let match = discoveredSources.first(where: { $0.name == wanted }) else { continue }
             slots[slot] = match
+        }
+        guard !slots.isEmpty else {
+            errorMessage = "None of the assigned NDI sources are available yet."
+            return
         }
 
         let engine = RelayEngine()
@@ -146,6 +155,11 @@ final class SwitcherManager {
 
         do {
             try engine.start(outputName: outputName, slots: slots)
+            // Slot A is the default programme slot; if only Slot B resolved,
+            // make B the active feed so frames actually reach NDI and RTMP.
+            if slots[0] == nil, slots[1] != nil {
+                engine.setActiveSlot(1)
+            }
             self.engine = engine
             openAudioRingBuffer()
             isRunning = true
@@ -179,10 +193,14 @@ final class SwitcherManager {
     // MARK: - Switching
 
     func selectSlot(_ slot: Int) {
+        guard !slotSourceNames[slot].isEmpty else { return }
         engine?.setActiveSlot(slot)
     }
 
     func toggleSlot() {
+        // Switching to an unassigned slot would silently kill the programme
+        // feed. With one assigned slot there is nothing to toggle to.
+        guard assignedSlotCount > 1 else { return }
         engine?.toggleSlot()
     }
 
