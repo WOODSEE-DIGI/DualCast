@@ -215,6 +215,10 @@ private final class StreamFanout: @unchecked Sendable {
         lock.withLock { Array(engines.values) }
     }
 
+    func hasEngines() -> Bool {
+        lock.withLock { !engines.isEmpty }
+    }
+
     func updateVideoSize(_ size: CGSize) {
         lock.withLock { videoSize = size }
     }
@@ -353,7 +357,6 @@ final class StreamingManager {
     // MARK: Frame ingestion (capture threads, nonisolated via continuation)
 
     nonisolated func publish(video frame: UnsafePointer<NDIlib_video_frame_v2_t>) {
-        guard let sample = converter.videoSample(from: frame) else { return }
         fanout.updateVideoSize(CGSize(
             width: Int(ndilib_video_width(frame)),
             height: Int(ndilib_video_height(frame))
@@ -363,11 +366,14 @@ final class StreamingManager {
         if fpsNumerator > 0, fpsDenominator > 0 {
             fanout.updateFrameRate(Double(fpsNumerator) / Double(fpsDenominator))
         }
+        // Converting every frame to a CMSampleBuffer is expensive. Only do it
+        // when at least one RTMP destination is actually publishing.
+        guard fanout.hasEngines(), let sample = converter.videoSample(from: frame) else { return }
         for engine in fanout.allEngines() { engine.enqueue(video: sample) }
     }
 
     nonisolated func publish(audio frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
-        guard let sample = converter.audioSample(from: frame) else { return }
+        guard fanout.hasEngines(), let sample = converter.audioSample(from: frame) else { return }
         for engine in fanout.allEngines() { engine.enqueue(audio: sample) }
     }
 
