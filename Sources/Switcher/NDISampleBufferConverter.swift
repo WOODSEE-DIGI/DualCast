@@ -43,6 +43,22 @@ final class NDISampleBufferConverter: @unchecked Sendable {
     private var cachedAudioSampleRate: Int32 = 0
     private var cachedAudioChannels: Int = 0
 
+    /// NDI timestamps are 100 ns ticks since the Unix epoch. Convert them to
+    /// a CMTime with the correct timescale and rebase to zero, otherwise the
+    /// encoder emits timestamps 10x too fast and players stall/buffer.
+    private let timestampLock = NSLock()
+    private var firstTimestamp: Int64?
+
+    private func relativeTime(from raw: Int64) -> CMTime {
+        timestampLock.lock()
+        defer { timestampLock.unlock() }
+        if firstTimestamp == nil { firstTimestamp = raw }
+        return CMTime(
+            value: max(0, raw - (firstTimestamp ?? raw)),
+            timescale: 10_000_000
+        )
+    }
+
     // MARK: - Video
 
     func videoSample(from frame: UnsafePointer<NDIlib_video_frame_v2_t>) -> CMSampleBuffer? {
@@ -120,13 +136,9 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         }
         guard let format = cachedVideoFormat else { return nil }
 
-        let timestamp = CMTime(
-            value: Int64(frame.pointee.timestamp),
-            timescale: 1_000_000
-        )
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: timestamp,
+            presentationTimeStamp: relativeTime(from: frame.pointee.timestamp),
             decodeTimeStamp: .invalid
         )
         var sample: CMSampleBuffer?
@@ -249,10 +261,9 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         }
         guard let format = cachedAudioFormat else { return nil }
 
-        let timestamp = CMTime(value: Int64(frame.pointee.timestamp), timescale: 1_000_000)
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: CMTimeValue(samples), timescale: CMTimeScale(sampleRate)),
-            presentationTimeStamp: timestamp,
+            presentationTimeStamp: relativeTime(from: frame.pointee.timestamp),
             decodeTimeStamp: .invalid
         )
         var sample: CMSampleBuffer?
