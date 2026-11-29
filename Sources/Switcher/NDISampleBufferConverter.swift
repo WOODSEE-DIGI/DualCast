@@ -26,6 +26,14 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         (UInt32(Character("R").asciiValue!) << 16) |
         (UInt32(Character("A").asciiValue!) << 24)
 
+    /// DistroAV (OBS) publishes BGRX — same 4-byte layout as BGRA but with an
+    /// undefined X byte. Accept it and force alpha to opaque during the copy.
+    private static let bgrxFourCC: UInt32 =
+        UInt32(Character("B").asciiValue!) |
+        (UInt32(Character("G").asciiValue!) << 8) |
+        (UInt32(Character("R").asciiValue!) << 16) |
+        (UInt32(Character("X").asciiValue!) << 24)
+
     private var warnedVideoFourCCs: Set<UInt32> = []
     private var loggedVideoFormat = false
 
@@ -38,12 +46,13 @@ final class NDISampleBufferConverter: @unchecked Sendable {
               let source = ndilib_video_data(frame) else { return nil }
 
         let fourCC = frame.pointee.FourCC
-        guard fourCC == Self.bgraFourCC else {
+        let isBGRX = fourCC == Self.bgrxFourCC
+        guard fourCC == Self.bgraFourCC || isBGRX else {
             let firstWarning = lock.withLock { warnedVideoFourCCs.insert(fourCC).inserted }
             if firstWarning {
                 NSLog(
-                    "[Streaming] Unsupported NDI video FourCC 0x%08X (expected BGRA 0x%08X) — dropping frames",
-                    fourCC, Self.bgraFourCC
+                    "[Streaming] Unsupported NDI video FourCC 0x%08X (expected BGRA 0x%08X or BGRX 0x%08X) — dropping frames",
+                    fourCC, Self.bgraFourCC, Self.bgrxFourCC
                 )
             }
             return nil
@@ -78,8 +87,16 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         guard let destination = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let destinationStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         for row in 0..<height {
-            destination.advanced(by: row * destinationStride)
-                .copyMemory(from: source.advanced(by: row * sourceStride), byteCount: width * 4)
+            let rowDestination = destination.advanced(by: row * destinationStride)
+            rowDestination.copyMemory(
+                from: source.advanced(by: row * sourceStride),
+                byteCount: width * 4
+            )
+            // BGRX's X byte is undefined; make the destination alpha opaque.
+            if isBGRX {
+                let bytes = rowDestination.assumingMemoryBound(to: UInt8.self)
+                for pixel in 0..<width { bytes[pixel * 4 + 3] = 255 }
+            }
         }
 
         var format: CMFormatDescription?
