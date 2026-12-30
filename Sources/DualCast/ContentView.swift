@@ -2,18 +2,17 @@
 //  ContentView.swift
 //  DualCast
 //
-//  Main control surface with two tabs: Displays and Cameras. Each input type
-//  gets its own page so the window stays usable even with many displays and
-//  cameras attached.
+//  Main control surface: one scrollable list with collapsible Displays and
+//  Cameras sections. Section expansion state is remembered across launches.
 //
 
 import SwiftUI
 
-enum InputTab: String, CaseIterable, Identifiable {
+private enum SectionKey: String, CaseIterable {
     case displays = "Displays"
     case cameras = "Cameras"
 
-    var id: String { rawValue }
+    var defaultsKey: String { "dualcast.section.collapsed.\(rawValue.lowercased())" }
     var icon: String {
         switch self {
         case .displays: return "display.2"
@@ -24,7 +23,8 @@ enum InputTab: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(StreamManager.self) private var manager
-    @State private var selectedTab: InputTab = .displays
+    @AppStorage(SectionKey.displays.defaultsKey) private var displaysCollapsed = false
+    @AppStorage(SectionKey.cameras.defaultsKey) private var camerasCollapsed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,22 +32,32 @@ struct ContentView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 20)
 
-            Picker("View", selection: $selectedTab) {
-                ForEach(InputTab.allCases) { tab in
-                    Label(tab.rawValue, systemImage: tab.icon).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-
             Divider()
 
-            switch selectedTab {
-            case .displays:
-                DisplaysListView()
-            case .cameras:
-                CamerasListView()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    StatusBanners(showCameraPermission: !camerasCollapsed)
+
+                    CollapsibleSection(
+                        title: SectionKey.displays.rawValue,
+                        icon: SectionKey.displays.icon,
+                        summary: displaysSummary,
+                        isCollapsed: $displaysCollapsed
+                    ) {
+                        displaysContent
+                    }
+
+                    CollapsibleSection(
+                        title: SectionKey.cameras.rawValue,
+                        icon: SectionKey.cameras.icon,
+                        summary: camerasSummary,
+                        isCollapsed: $camerasCollapsed
+                    ) {
+                        camerasContent
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Divider()
@@ -56,6 +66,79 @@ struct ContentView: View {
                 .padding(.bottom, 12)
         }
         .frame(minWidth: 760, minHeight: 600)
+    }
+
+    // MARK: - Section content
+
+    @ViewBuilder private var displaysContent: some View {
+        @Bindable var manager = manager
+
+        ForEach($manager.displays) { $display in
+            DisplayRowView(
+                display: $display,
+                preview: manager.previews[display.id],
+                carriesAudio: manager.audioDisplayID == display.id,
+                audioLevel: manager.audioLevels[display.id] ?? 0,
+                onToggleAudio: {
+                    Task { await manager.setAudioDisplay(display.id) }
+                }
+            ) {
+                Task {
+                    if display.isStreaming {
+                        await manager.stop(id: display.id)
+                    } else {
+                        await manager.start(id: display.id)
+                    }
+                }
+            }
+        }
+
+        if manager.displays.isEmpty, manager.permissionGranted, manager.ndiAvailable {
+            ContentUnavailableView(
+                "No Displays Found",
+                systemImage: "display.2",
+                description: Text("Grant screen recording permission, then refresh.")
+            )
+        }
+    }
+
+    @ViewBuilder private var camerasContent: some View {
+        @Bindable var manager = manager
+
+        ForEach($manager.cameras) { $camera in
+            CameraRowView(
+                camera: $camera,
+                preview: manager.cameraPreviews[camera.id]
+            ) {
+                Task {
+                    if camera.isStreaming {
+                        await manager.stopCamera(id: camera.id)
+                    } else {
+                        await manager.startCamera(id: camera.id)
+                    }
+                }
+            }
+        }
+
+        if manager.cameras.isEmpty, manager.cameraPermissionGranted {
+            ContentUnavailableView(
+                "No Cameras Found",
+                systemImage: "camera",
+                description: Text("Connect a webcam or ensure FaceTime camera is available.")
+            )
+        }
+    }
+
+    private var displaysSummary: String {
+        let live = manager.displays.filter { $0.isStreaming }.count
+        return live == 0 ? "\(manager.displays.count)"
+                         : "\(manager.displays.count) · \(live) live"
+    }
+
+    private var camerasSummary: String {
+        let live = manager.cameras.filter { $0.isStreaming }.count
+        return live == 0 ? "\(manager.cameras.count)"
+                         : "\(manager.cameras.count) · \(live) live"
     }
 
     // MARK: - Header
@@ -118,93 +201,45 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Displays tab
+// MARK: - Collapsible section
 
-private struct DisplaysListView: View {
-    @Environment(StreamManager.self) private var manager
-
-    var body: some View {
-        @Bindable var manager = manager
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                StatusBanners(showCameraPermission: false)
-
-                SectionHeader(title: "Displays", icon: "display.2")
-
-                ForEach($manager.displays) { $display in
-                    DisplayRowView(
-                        display: $display,
-                        preview: manager.previews[display.id],
-                        carriesAudio: manager.audioDisplayID == display.id,
-                        audioLevel: manager.audioLevels[display.id] ?? 0,
-                        onToggleAudio: {
-                            Task { await manager.setAudioDisplay(display.id) }
-                        }
-                    ) {
-                        Task {
-                            if display.isStreaming {
-                                await manager.stop(id: display.id)
-                            } else {
-                                await manager.start(id: display.id)
-                            }
-                        }
-                    }
-                }
-
-                if manager.displays.isEmpty, manager.permissionGranted, manager.ndiAvailable {
-                    ContentUnavailableView(
-                        "No Displays Found",
-                        systemImage: "display.2",
-                        description: Text("Grant screen recording permission, then refresh.")
-                    )
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-// MARK: - Cameras tab
-
-private struct CamerasListView: View {
-    @Environment(StreamManager.self) private var manager
+private struct CollapsibleSection<Content: View>: View {
+    let title: String
+    let icon: String
+    let summary: String
+    @Binding var isCollapsed: Bool
+    @ViewBuilder var content: Content
 
     var body: some View {
-        @Bindable var manager = manager
-
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                StatusBanners(showCameraPermission: true)
-
-                SectionHeader(title: "Cameras", icon: "camera.fill")
-
-                ForEach($manager.cameras) { $camera in
-                    CameraRowView(
-                        camera: $camera,
-                        preview: manager.cameraPreviews[camera.id]
-                    ) {
-                        Task {
-                            if camera.isStreaming {
-                                await manager.stopCamera(id: camera.id)
-                            } else {
-                                await manager.startCamera(id: camera.id)
-                            }
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isCollapsed.toggle()
                 }
-
-                if manager.cameras.isEmpty, manager.cameraPermissionGranted {
-                    ContentUnavailableView(
-                        "No Cameras Found",
-                        systemImage: "camera",
-                        description: Text("Connect a webcam or ensure FaceTime camera is available.")
-                    )
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Image(systemName: icon)
+                        .foregroundStyle(.secondary)
+                    Text(title)
+                        .font(.headline)
+                    Text(summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
                 }
+                .contentShape(Rectangle())
+                .padding(.vertical, 4)
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .help(isCollapsed ? "Expand \(title)" : "Collapse \(title)")
+
+            if !isCollapsed {
+                content
+            }
         }
     }
 }
@@ -279,23 +314,6 @@ private struct PermissionBanner: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange))
-    }
-}
-
-// MARK: - Section header
-
-private struct SectionHeader: View {
-    let title: String
-    let icon: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.headline)
-            Spacer()
-        }
     }
 }
 
