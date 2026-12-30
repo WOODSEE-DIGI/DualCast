@@ -22,7 +22,10 @@ fi
 
 echo "Building DualCastAudioDriver..."
 cd "$PROJECT_ROOT"
-xcodebuild -scheme DualCastAudioDriver -configuration Debug -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates -allowProvisioningDeviceRegistration build >/tmp/dualcast-audio-driver-build.log 2>&1
+# CODE_SIGNING_ALLOWED=NO: under sudo the login keychain isn't reachable, so
+# the normal "Apple Development" signing fails. Build unsigned and ad-hoc sign
+# below (fine for a locally installed HAL plugin, esp. with developer mode on).
+xcodebuild -scheme DualCastAudioDriver -configuration Debug -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates CODE_SIGNING_ALLOWED=NO build >/tmp/dualcast-audio-driver-build.log 2>&1
 
 if [[ ! -d "$BUILT_DRIVER" ]]; then
     echo "Driver not found at $BUILT_DRIVER"
@@ -35,6 +38,9 @@ rm -rf "$HAL_DIR/DualCastAudioDriver.driver"
 cp -R "$BUILT_DRIVER" "$HAL_DIR/"
 chown -R root:wheel "$HAL_DIR/DualCastAudioDriver.driver"
 chmod -R 755 "$HAL_DIR/DualCastAudioDriver.driver"
+codesign --force --sign - --options runtime \
+    "$HAL_DIR/DualCastAudioDriver.driver" 2>/dev/null \
+    || codesign --force --sign - "$HAL_DIR/DualCastAudioDriver.driver"
 
 echo "Restarting coreaudiod..."
 killall coreaudiod 2>/dev/null || true

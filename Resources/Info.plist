@@ -24,10 +24,17 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ndi._tcp</string>
+		<string>_ndi._udp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>DualCast publishes your cameras as NDI sources on the local network.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>woodsee</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>DualCast advertises and streams displays and cameras as NDI sources to devices on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>DualCast captures system audio and attaches it to the selected display stream.</string>
 	<key>NSPrincipalClass</key>

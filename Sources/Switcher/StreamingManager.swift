@@ -12,9 +12,18 @@ import CoreMedia
 import CoreGraphics
 import Foundation
 import HaishinKit
+import Logboard
 import Observation
 import RTMPHaishinKit
 import VideoToolbox
+
+// Send HaishinKit's internal RTMP logs to os_log so we can diagnose connection
+// failures from the unified log.
+private func configureHaishinKitLogging() {
+    let logger = LBLogger.with(kHaishinKitIdentifier)
+    logger.level = .trace
+    logger.appender = ConsoleAppender()
+}
 
 // MARK: - Keychain
 
@@ -117,6 +126,11 @@ private final class DestinationEngine: @unchecked Sendable {
     private let serverURL: String
     private let streamKey: String
     private let videoSettings: VideoCodecSettings
+    private var statusTask: Task<Void, Never>?
+    private var statusTask2: Task<Void, Never>?
+
+    /// Called on the destination's failure so the manager can flip isLive.
+    var onConnectionLost: (() -> Void)?
 
     init(
         destination: StreamingDestination,
@@ -125,6 +139,7 @@ private final class DestinationEngine: @unchecked Sendable {
         height: Int,
         frameRate: Double
     ) throws {
+        configureHaishinKitLogging()
         self.serverURL = destination.serverURL
         self.streamKey = streamKey
         connection = RTMPConnection()
@@ -146,7 +161,29 @@ private final class DestinationEngine: @unchecked Sendable {
         self.audioContinuation = audioContinuation
 
         let capturedStream = stream
-        videoTask = Task { for await sample in videoStream { await capturedStream.append(sample) } }
+        videoTask = Task { [weak self] in
+            for await sample in videoStream {
+                let diag = "[\(Date())] videoTask received sample, calling stream.append\n"
+                if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                    } else {
+                        try? diag.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                }
+                await capturedStream.append(sample)
+                let rs = await capturedStream.readyState
+                let bc = await capturedStream.info.byteCount
+                let diag2 = "[\(Date())] stream.append returned, readyState=\(rs), byteCount=\(bc)\n"
+                if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag2.data(using: .utf8)!); fh.closeFile() }
+                    } else {
+                        try? diag2.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                }
+            }
+        }
         audioTask = Task { for await sample in audioStream { await capturedStream.append(sample) } }
     }
 
@@ -157,18 +194,112 @@ private final class DestinationEngine: @unchecked Sendable {
         try rejectIfNeeded(connectResponse, operation: "connect")
         let publishResponse = try await stream.publish(streamKey)
         try rejectIfNeeded(publishResponse, operation: "publish")
+        // Give HaishinKit's internal Tasks time to start consuming the
+        // videoInputStream before we return; otherwise the first NDI frames
+        // arrive before videoInputContinuation is set and are silently lost.
+        try? await Task.sleep(for: .seconds(2.0))
+        let diag = "[\(Date())] \(serverURL) publish accepted: \(publishResponse.status?.code ?? "nil")\n"
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+            } else {
+                try? diag.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+        // Watch the connection's status stream so we detect silent drops (bad
+        // key, server rejection, network loss) instead of showing stale "Live".
+        statusTask = Task { [weak self] in
+            guard let self else { return }
+            // Poll the connected flag: HaishinKit closes the connection on the
+            // server side without notifying the publisher, so the status stream
+            // alone isn't enough.
+            var pollCount = 0
+            while !Task.isCancelled {
+                let isConnected = await self.connection.connected
+                let byteCount = await self.stream.info.byteCount
+                let diag = "[\(Date())] poll #\(pollCount) connected=\(isConnected) byteCount=\(byteCount)\n"
+                if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                    } else {
+                        try? diag.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                }
+                if !isConnected {
+                    let diag2 = "[\(Date())] connection dropped (connected=false)\n"
+                    if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                        if FileManager.default.fileExists(atPath: url.path) {
+                            if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag2.data(using: .utf8)!); fh.closeFile() }
+                        } else {
+                            try? diag2.write(to: url, atomically: true, encoding: .utf8)
+                        }
+                    }
+                    await MainActor.run { self.onConnectionLost?() }
+                    return
+                }
+                pollCount += 1
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        // Also consume the status stream for server-side error messages.
+        statusTask2 = Task { [weak self] in
+            guard let self else { return }
+            let diag0 = "[\(Date())] statusTask2 started for \(self.serverURL)\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag0.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag0.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
+            for await status in await self.connection.status {
+                let diag = "[\(Date())] \(self.serverURL) STATUS: \(status.level) \(status.code) \(status.description)\n"
+                if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                    } else {
+                        try? diag.write(to: url, atomically: true, encoding: .utf8)
+                    }
+                }
+                if status.level == "error" {
+                    await MainActor.run { self.onConnectionLost?() }
+                    return
+                }
+            }
+            let diagEnd = "[\(Date())] \(self.serverURL) status stream ended\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diagEnd.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diagEnd.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
+        }
     }
 
     /// HaishinKit reports some RTMP rejections (bad key, wrong server) in the
     /// response status rather than by throwing.
     private func rejectIfNeeded(_ response: RTMPResponse, operation: String) throws {
-        guard let status = response.status, status.level == "error" else { return }
+        guard let status = response.status else { return }
+        let diag = "[\(Date())] \(serverURL) \(operation) response: \(status.level) \(status.code) \(status.description)\n"
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+            } else {
+                try? diag.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+        guard status.level == "error" else { return }
         throw StreamingManager.StreamingError.rtmpRejected(
             "\(operation) rejected: \(status.code) — \(status.description)"
         )
     }
 
     func stop() async {
+        statusTask?.cancel()
+        statusTask = nil
+        statusTask2?.cancel()
+        statusTask2 = nil
         videoContinuation.finish()
         audioContinuation.finish()
         videoTask?.cancel()
@@ -179,7 +310,17 @@ private final class DestinationEngine: @unchecked Sendable {
         _ = try? await connection.close()
     }
 
-    func enqueue(video sample: CMSampleBuffer) { videoContinuation.yield(sample) }
+    func enqueue(video sample: CMSampleBuffer) {
+        let diag = "[\(Date())] enqueue(video) called, continuation active\n"
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+            } else {
+                try? diag.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+        videoContinuation.yield(sample)
+    }
     func enqueue(audio sample: CMSampleBuffer) { audioContinuation.yield(sample) }
 }
 
@@ -190,6 +331,7 @@ private final class DestinationEngine: @unchecked Sendable {
 private final class StreamFanout: @unchecked Sendable {
     private let lock = NSLock()
     private var engines: [UUID: DestinationEngine] = [:]
+    private var starting: Set<UUID> = []
     private(set) var videoSize = CGSize(width: 1920, height: 1080)
     private(set) var frameRate = 30.0
 
@@ -200,15 +342,27 @@ private final class StreamFanout: @unchecked Sendable {
     }
 
     func set(_ engine: DestinationEngine, for id: UUID) {
-        lock.withLock { engines[id] = engine }
+        lock.withLock { engines[id] = engine; starting.remove(id) }
+    }
+
+    func markStarting(_ id: UUID) -> Bool {
+        lock.withLock {
+            if engines[id] != nil || starting.contains(id) { return false }
+            starting.insert(id)
+            return true
+        }
+    }
+
+    func cancelStarting(_ id: UUID) {
+        lock.withLock { starting.remove(id) }
     }
 
     func remove(for id: UUID) -> DestinationEngine? {
-        lock.withLock { engines.removeValue(forKey: id) }
+        lock.withLock { starting.remove(id); return engines.removeValue(forKey: id) }
     }
 
     func contains(_ id: UUID) -> Bool {
-        lock.withLock { engines[id] != nil }
+        lock.withLock { engines[id] != nil || starting.contains(id) }
     }
 
     func allEngines() -> [DestinationEngine] {
@@ -253,14 +407,21 @@ final class StreamingManager {
         StreamingDestination(
             id: youtubeID,
             name: "YouTube",
-            serverURL: "rtmp://a.rtmp.youtube.com/live2"
+            serverURL: "rtmps://a.rtmps.youtube.com:443/live2"
         ),
     ]
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "dualcast.streaming.destinations"),
            let decoded = try? JSONDecoder().decode([StreamingDestination].self, from: data) {
-            destinations = decoded.map { var d = $0; d.isLive = false; d.status = "Idle"; return d }
+            // Migrate YouTube to RTMPS if it was saved with the old RTMP URL.
+            destinations = decoded.map { var d = $0; d.isLive = false; d.status = "Idle"
+                if d.name == "YouTube" && d.serverURL.hasPrefix("rtmp://") {
+                    d.serverURL = "rtmps://a.rtmps.youtube.com:443/live2"
+                }
+                return d
+            }
+            persist()
         } else {
             destinations = Self.defaults
             persist()
@@ -317,11 +478,37 @@ final class StreamingManager {
 
     func start(id: UUID) async {
         guard let index = destinations.firstIndex(where: { $0.id == id }),
-              !fanout.contains(id) else { return }
+              !fanout.contains(id) else {
+            let diag = "[\(Date())] start(\(id)) skipped: index=\(index) contains=\(fanout.contains(id) ? "yes" : "no")\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
+            return
+        }
         guard let key = StreamKeychain.get(for: id.uuidString), !key.isEmpty else {
             destinations[index].status = "No stream key"
             lastError = "Add a stream key for \(destinations[index].name) first."
+            let diag = "[\(Date())] start(\(id)) no key\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
             return
+        }
+        let diag2 = "[\(Date())] start(\(id)) key present (len=\(key.count))\n"
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag2.data(using: .utf8)!); fh.closeFile() }
+            } else {
+                try? diag2.write(to: url, atomically: true, encoding: .utf8)
+            }
         }
         do {
             let format = fanout.currentFormat()
@@ -332,17 +519,54 @@ final class StreamingManager {
                 height: Int(format.size.height),
                 frameRate: format.fps
             )
+            let destinationID = id
+            engine.onConnectionLost = { [weak self] in
+                guard let self else { return }
+                Task { await self.handleConnectionLost(destinationID) }
+            }
             fanout.set(engine, for: id)
             destinations[index].status = "Connecting…"
+            let diag = "[\(Date())] start(\(id)) calling engine.start()\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
             try await engine.start()
+            let diag2 = "[\(Date())] start(\(id)) engine.start() returned OK\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag2.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag2.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
             destinations[index].status = "Live"
             destinations[index].isLive = true
             lastError = nil
+            let diag3 = "[\(Date())] \(destinations[index].name) started OK, key len=\(key.count)\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag3.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag3.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
         } catch {
             _ = fanout.remove(for: id)
             destinations[index].status = "Failed: \(error.localizedDescription)"
             destinations[index].isLive = false
             lastError = "\(destinations[index].name): \(error.localizedDescription)"
+            let diag = "[\(Date())] start(\(id)) FAILED: \(error.localizedDescription)\n"
+            if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+                } else {
+                    try? diag.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
         }
     }
 
@@ -352,6 +576,17 @@ final class StreamingManager {
         guard let index = destinations.firstIndex(where: { $0.id == id }) else { return }
         destinations[index].status = "Idle"
         destinations[index].isLive = false
+    }
+
+    /// Connection lost after a successful publish (bad key, server rejection,
+    /// network drop). Flip status so the UI never shows stale Live.
+    private func handleConnectionLost(_ id: UUID) async {
+        guard let engine = fanout.remove(for: id) else { return }
+        await engine.stop()
+        guard let index = destinations.firstIndex(where: { $0.id == id }) else { return }
+        destinations[index].status = "Disconnected"
+        destinations[index].isLive = false
+        lastError = "\(destinations[index].name): connection dropped by server."
     }
 
     // MARK: Frame ingestion (capture threads, nonisolated via continuation)
@@ -369,6 +604,14 @@ final class StreamingManager {
         // Converting every frame to a CMSampleBuffer is expensive. Only do it
         // when at least one RTMP destination is actually publishing.
         guard fanout.hasEngines(), let sample = converter.videoSample(from: frame) else { return }
+        let diag = "[\(Date())] publish(video): hasEngines=\(fanout.hasEngines()) count=\(fanout.allEngines().count)\n"
+        if let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("dualcast_streaming.log") {
+            if FileManager.default.fileExists(atPath: url.path) {
+                if let fh = try? FileHandle(forWritingTo: url) { fh.seekToEndOfFile(); fh.write(diag.data(using: .utf8)!); fh.closeFile() }
+            } else {
+                try? diag.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
         for engine in fanout.allEngines() { engine.enqueue(video: sample) }
     }
 

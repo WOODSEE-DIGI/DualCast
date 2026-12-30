@@ -12,7 +12,8 @@ import SwiftUI
 
 @main
 struct DualCastSwitcherApp: App {
-    @State private var manager = SwitcherManager()
+    @NSApplicationDelegateAdaptor(SwitcherAppDelegate.self) private var appDelegate
+    @State private var manager = SwitcherManager.shared
 
     var body: some Scene {
         WindowGroup("DualCast Switcher") {

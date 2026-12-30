@@ -114,10 +114,15 @@ final class NDISampleBufferConverter: @unchecked Sendable {
         guard let destination = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let destinationStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         for row in 0..<height {
-            destination.advanced(by: row * destinationStride).copyMemory(
-                from: source.advanced(by: row * sourceStride),
-                byteCount: width * 4
-            )
+            let src = source.advanced(by: row * sourceStride)
+            let dst = destination.advanced(by: row * destinationStride)
+            // Copy B, G, R, X as-is (fast bulk copy), then force alpha to opaque.
+            dst.copyMemory(from: src, byteCount: width * 4)
+            var p = dst.advanced(by: 3)
+            for _ in 0..<width {
+                p.storeBytes(of: UInt8(0xFF), as: UInt8.self)
+                p = p.advanced(by: 4)
+            }
         }
 
         // The format description depends only on size/pixel format, not on

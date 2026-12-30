@@ -26,6 +26,13 @@
 	<string>14.0</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>woodsee</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>DualCast Switcher discovers and receives NDI sources from other devices on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ndi._tcp</string>
+		<string>_ndi._udp</string>
+	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

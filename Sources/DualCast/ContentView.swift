@@ -192,8 +192,16 @@ struct ContentView: View {
                 Text("·")
                 Text("Receivers see sources as “\(ProcessInfo.processInfo.hostName) (name)”")
                 Spacer()
-                Text("1440p30 per display")
-                    .foregroundStyle(.secondary)
+
+                @Bindable var manager = manager
+                Picker("Quality", selection: $manager.streamQuality) {
+                    ForEach(StreamManager.StreamQuality.allCases) { quality in
+                        Text(quality.rawValue).tag(quality)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .help("Max output resolution per source. Lower values cut bandwidth ~2x per step — use 1080p/720p over Wi-Fi.")
             }
             .font(.caption)
             .foregroundStyle(.secondary)

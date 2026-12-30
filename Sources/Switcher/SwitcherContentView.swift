@@ -2,8 +2,9 @@
 //  SwitcherContentView.swift
 //  DualCast Switcher
 //
-//  Control surface: two input slots with live previews and ON AIR state,
-//  source pickers, output (relay) status, and hotkey/Stream Deck hints.
+//  Control surface: two input slots with live previews and programme state,
+//  source pickers, output (relay) status, stream destinations and hotkey hints.
+//  ON AIR is reserved for actual RTMP streaming, never for relay/tally state.
 //
 
 import SwiftUI
@@ -66,6 +67,18 @@ struct SwitcherContentView: View {
         }
         .padding(18)
         .frame(minWidth: 720)
+        .overlay {
+            if manager.isOnAir {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(.red, lineWidth: 3)
+                    .padding(1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .background(
+            OnAirTitlebarAccessor(onAir: manager.isOnAir)
+                .allowsHitTesting(false)
+        )
         .sheet(isPresented: $showingAddDestination) { addDestinationSheet }
         .sheet(item: $editingDestination) { destination in editKeySheet(for: destination) }
     }
@@ -125,23 +138,47 @@ struct SwitcherContentView: View {
     }
 
     private var virtualAudioBanner: some View {
-        HStack {
-            Image(systemName: "speaker.wave.2.fill")
-                .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Virtual Audio")
-                    .font(.callout.weight(.semibold))
-                Text("Routes the active slot's NDI audio to a system audio device")
+        VStack(spacing: 8) {
+            HStack {
+                Image(systemName: "speaker.wave.2.fill")
+                    .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Virtual Audio")
+                        .font(.callout.weight(.semibold))
+                    Text("Routes the active slot's NDI audio to a system audio device")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Copy Install Command") {
+                    let command = "cd \"/Users/shootymax/GitHub/Active Work/FUSV/DualCast\" && sudo ./Scripts/install-audio-driver.sh"
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(command, forType: .string)
+                }
+                // NB: no .help() tooltips here — the SwiftUI TooltipBridge
+                // dynamic-tooltip path crashes this app on macOS 27 (SIGSEGV
+                // in MainActor.assumeIsolated during NSTrackingArea mouse
+                // entry) whenever the pointer hovers a help-bearing control.
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.circle.fill")
+                    .foregroundStyle(manager.appAudioEnabled ? Color.accentColor : Color.secondary)
+                Button {
+                    manager.appAudioEnabled.toggle()
+                } label: {
+                    Text(manager.appAudioEnabled
+                         ? "App Audio Source: ON"
+                         : "App Audio Source: OFF")
+                }
+                .buttonStyle(.bordered)
+                Text("— pick “DualCast Switcher” under Meld/OBS Application Audio")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Spacer()
             }
-            Spacer()
-            Button("Copy Install Command") {
-                let command = "cd /path/to/DualCast && sudo ./scripts/install-audio-driver.sh"
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-            }
-            .help("Copies the command to install the audio driver")
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
@@ -159,8 +196,10 @@ struct SwitcherContentView: View {
             }
             Spacer()
             if manager.isRunning {
-                if manager.outputOnProgram {
+                if manager.isOnAir {
                     badge("ON AIR", .red)
+                } else if manager.outputOnProgram {
+                    badge("PROGRAM", .accentColor)
                 } else if manager.outputOnPreview {
                     badge("PREVIEW", .green)
                 }
@@ -244,7 +283,6 @@ struct SwitcherContentView: View {
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
-                    .help("Set or replace the stream key for \(destination.name)")
                     if destination.isLive {
                         Button("Stop") { Task { await manager.streaming.stop(id: destination.id) } }
                     } else {
@@ -370,11 +408,11 @@ private struct SlotCardView: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(.secondary.opacity(0.2)))
                 Spacer()
                 if isActive {
-                    Text("ON AIR")
+                    Text("PROGRAM")
                         .font(.caption.bold())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(.red))
+                        .background(Capsule().fill(Color.accentColor))
                         .foregroundStyle(.white)
                 }
             }
@@ -413,7 +451,7 @@ private struct SlotCardView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(isActive ? Color.red : Color.clear, lineWidth: 2.5)
+                .stroke(isActive ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 2)
         )
     }
 

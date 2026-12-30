@@ -73,6 +73,41 @@ final class StreamManager {
     }
 
     private static let audioDisplayDefaultsKey = "dualcast.audioDisplayID"
+    private static let qualityDefaultsKey = "dualcast.streamQuality"
+
+    /// Sender output resolution cap. Lower qualities cut network bandwidth
+    /// dramatically (1440p -> 1080p is ~2.3x less) — the practical fix for
+    /// two simultaneous streams over Wi-Fi.
+    enum StreamQuality: String, CaseIterable, Identifiable {
+        case q1440 = "1440p"
+        case q1080 = "1080p"
+        case q720 = "720p"
+
+        var id: String { rawValue }
+        var maxWidth: Int {
+            switch self {
+            case .q1440: return 2560
+            case .q1080: return 1920
+            case .q720: return 1280
+            }
+        }
+        var maxHeight: Int {
+            switch self {
+            case .q1440: return 1440
+            case .q1080: return 1080
+            case .q720: return 720
+            }
+        }
+    }
+
+    var streamQuality: StreamQuality = StreamQuality(
+        rawValue: UserDefaults.standard.string(forKey: "dualcast.streamQuality") ?? ""
+    ) ?? .q1440 {
+        didSet {
+            UserDefaults.standard.set(streamQuality.rawValue, forKey: Self.qualityDefaultsKey)
+            restartStreamingCaptures()
+        }
+    }
 
     /// SCDisplay lookup for the current shareable content snapshot.
     private var scDisplays: [CGDirectDisplayID: SCDisplay] = [:]
@@ -85,6 +120,23 @@ final class StreamManager {
 
     var isAnyStreaming: Bool {
         displays.contains { $0.isStreaming } || cameras.contains { $0.isStreaming }
+    }
+
+    /// Restarts live pipelines so a quality change takes effect immediately.
+    private func restartStreamingCaptures() {
+        let displayIDs = displays.filter { $0.isStreaming }.map { $0.id }
+        let cameraIDs = cameras.filter { $0.isStreaming }.map { $0.id }
+        guard !displayIDs.isEmpty || !cameraIDs.isEmpty else { return }
+        Task {
+            for id in displayIDs {
+                await stop(id: id)
+                await start(id: id)
+            }
+            for id in cameraIDs {
+                await stopCamera(id: id)
+                await startCamera(id: id)
+            }
+        }
     }
 
     var streamingCount: Int {
@@ -236,6 +288,8 @@ final class StreamManager {
         do {
             let configuration = DisplayCapture.Configuration(
                 ndiSourceName: displays[index].ndiName,
+                maxOutputWidth: streamQuality.maxWidth,
+                maxOutputHeight: streamQuality.maxHeight,
                 capturesSystemAudio: id == audioDisplayID
             )
             try await pipeline.start(
@@ -292,7 +346,9 @@ final class StreamManager {
 
         do {
             try await pipeline.start(configuration: CameraCapture.Configuration(
-                ndiSourceName: cameras[index].ndiName
+                ndiSourceName: cameras[index].ndiName,
+                maxOutputWidth: min(1920, streamQuality.maxWidth),
+                maxOutputHeight: min(1080, streamQuality.maxHeight)
             ))
             cameras[index].isStreaming = true
             startTallyPollingIfNeeded()

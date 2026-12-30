@@ -71,6 +71,7 @@ final class NDISender: @unchecked Sendable {
 
     deinit {
         NDIlib_send_destroy(instance)
+        staging.forEach { $0.deallocate() }
     }
 
     /// Submit one BGRA frame. Blocks until NDI's encoder has consumed it.
@@ -93,17 +94,50 @@ final class NDISender: @unchecked Sendable {
         )
     }
 
-    /// Relay passthrough: forward an already-populated NDI video frame (e.g.
-    /// one received from another NDI source) without touching its fields.
-    /// The frame's data must remain valid for the duration of the call.
-    /// Call only while holding the sender's serialisation lock.
+    // Staging pair for async sends: NDI may read a submitted frame until the
+    // NEXT async submission, so we alternate two copies we own — the buffer
+    // being encoded is never the one being written. Touched only under
+    // RelayEngine's sendLock (capture threads).
+    private var staging: [UnsafeMutableRawPointer] = []
+    private var stagingBytes = 0
+    private var stagingFlip = 0
+
+    /// Relay passthrough: forward an already-populated NDI video frame without
+    /// blocking the capture thread on the encoder. The pixels are copied to a
+    /// private staging buffer and handed to NDI's ASYNC send (the synchronous
+    /// `NDIlib_send_send_video_v2` re-encoded 1440p inline — ~100 ms per frame,
+    /// which capped the whole relay at ~10 fps and starved the NDI decoders).
+    /// Skipped entirely while no receiver is connected to this output.
     func send(videoFrame frame: UnsafePointer<NDIlib_video_frame_v2_t>) {
-        NDIlib_send_send_video_v2(instance, frame)
+        guard NDIlib_send_get_no_connections(instance, 0) > 0 else { return }
+
+        let stride = Int(frame.pointee.line_stride_in_bytes)
+        let height = Int(frame.pointee.yres)
+        guard stride > 0, height > 0, let src = frame.pointee.p_data else { return }
+        let need = stride * height
+
+        if need > stagingBytes {
+            staging.forEach { $0.deallocate() }
+            staging = (0..<2).map { _ in .allocate(byteCount: need, alignment: 64) }
+            stagingBytes = need
+        }
+        guard staging.count == 2 else { return }
+
+        let dst = staging[stagingFlip]
+        stagingFlip ^= 1
+        memcpy(dst, src, need)
+
+        var copy = frame.pointee
+        copy.p_data = dst.assumingMemoryBound(to: UInt8.self)
+        copy.line_stride_in_bytes = Int32(stride)
+        NDIlib_send_send_video_async_v2(instance, &copy)
     }
 
-    /// Relay passthrough for audio frames (same validity/locking rules as
-    /// the video passthrough).
     func send(audioFrame frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
+        // No receiver subscribed: do not queue work for the encoder. Mirrors
+        // the video path; leaving audio synchronous and unconditional let the
+        // sender flood consumers once video became non-blocking.
+        guard NDIlib_send_get_no_connections(instance, 0) > 0 else { return }
         NDIlib_send_send_audio_v3(instance, frame)
     }
 

@@ -13,7 +13,13 @@
     <true/>
     <key>com.apple.security.application-groups</key>
     <array>
+        <!-- Shared UserDefaults: host app writes NDI slot assignments. -->
         <string>group.com.woodseedigi.DualCast</string>
+        <!-- CMIO requires the extension's CMIOExtensionMachServiceName to be
+             prefixed by one of its own app groups; activation otherwise fails
+             with "extension category returned error" (OSSystemExtension Code=9).
+             Mirrors the team-prefixed wildcard in the extension's profile. -->
+        <string>3BMZ2ULZ54.com.woodseedigi.DualCastSwitcher.CameraExtension</string>
     </array>
     <key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
     <array>

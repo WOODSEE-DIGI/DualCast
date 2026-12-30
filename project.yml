@@ -60,6 +60,10 @@ targets:
         NSHumanReadableCopyright: "woodsee"
         NSCameraUsageDescription: "DualCast publishes your cameras as NDI sources on the local network."
         NSMicrophoneUsageDescription: "DualCast captures system audio and attaches it to the selected display stream."
+        NSLocalNetworkUsageDescription: "DualCast advertises and streams displays and cameras as NDI sources to devices on your local network."
+        NSBonjourServices:
+          - _ndi._tcp
+          - _ndi._udp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCast
@@ -95,8 +99,14 @@ targets:
         CFBundleName: DualCast Virtual Camera
         CFBundleDisplayName: DualCast Virtual Camera
         CFBundlePackageType: XPC!
+        CFBundleShortVersionString: "1.0.9"
+        CFBundleVersion: "11"
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "woodsee"
+        NSLocalNetworkUsageDescription: "DualCast Virtual Camera receives NDI sources from other devices on your local network."
+        NSBonjourServices:
+          - _ndi._tcp
+          - _ndi._udp
         NSExtension:
           NSExtensionPointIdentifier: com.apple.cmio.DPA.camera
           NSExtensionPrincipalClass: DualCastCameraExtension.CameraExtensionProviderSource
@@ -105,6 +115,15 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCastSwitcher.CameraExtension
         PRODUCT_NAME: DualCastCameraExtension
         DEVELOPMENT_TEAM: 3BMZ2ULZ54
+        # Xcode's ExtensionKit product type forces -e _NSExtensionMain, which
+        # crashes (SIGTRAP in xpc_main) when registerassistantservice launches
+        # the staged .systemextension: CMIO camera system extensions are plain
+        # executables whose main() calls CMIOExtensionProvider.startService.
+        # Override the entry back to the Swift main provided by main.swift.
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-e"
+          - "_main"
         CODE_SIGN_ENTITLEMENTS: "$(SRCROOT)/Resources/CameraExtension.entitlements"
         SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Vendor/NDI/DualCast-Bridging-Header.h"
         HEADER_SEARCH_PATHS:
@@ -116,7 +135,12 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path"
+          - "@executable_path/../Frameworks"
           - "@executable_path/../../../../Frameworks"
+        # Xcode's Debug "injected debug dylib" scheme carries the wrong rpaths
+        # once sysextd stages the extension into /Library/SystemExtensions/,
+        # so link the real code into the main executable instead.
+        ENABLE_DEBUG_DYLIB: NO
     dependencies:
       - sdk: CoreMediaIO.framework
       - framework: Vendor/NDI/libndi.dylib
@@ -143,6 +167,16 @@ targets:
         NSPrincipalClass: NSApplication
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "woodsee"
+        NSLocalNetworkUsageDescription: "DualCast Switcher discovers and receives NDI sources from other devices on your local network."
+        NSBonjourServices:
+          - _ndi._tcp
+          - _ndi._udp
+    postBuildScripts:
+      - name: "Pack camera system extension"
+        path: Scripts/pack-camera-extension.sh
+        # No input/output paths declared: the script consumes (and removes) the
+        # embedded appex, so declaring it as an input would break incremental
+        # builds. The script is idempotent and self-skipping.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCastSwitcher
@@ -175,6 +209,34 @@ targets:
       - target: DualCastAudioDriver
         embed: false
       - sdk: SystemExtensions.framework
+
+  DualCastAudioSink:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/AudioSink
+      - path: Sources/Shared/DualCastAudioRingBuffer.c
+    info:
+      path: Resources/AudioSinkInfo.plist
+      properties:
+        CFBundleName: DualCast Audio Sink
+        CFBundleDisplayName: DualCast Audio Sink
+        CFBundleExecutable: DualCastAudioSink
+        CFBundlePackageType: APPL
+        NSPrincipalClass: NSApplication
+        LSMinimumSystemVersion: "14.0"
+        NSHumanReadableCopyright: "woodsee"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCastAudioSink
+        PRODUCT_NAME: DualCastAudioSink
+        DEVELOPMENT_TEAM: 3BMZ2ULZ54
+        SWIFT_VERSION: "5.0"          # standalone helper; skip Swift-6 migration
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Vendor/NDI/DualCast-Bridging-Header.h"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/NDI/include"
+          - "$(SRCROOT)/Sources/Shared"
+        ENABLE_DEBUG_DYLIB: NO
 
   DualCastAudioDriver:
     type: bundle
@@ -225,3 +287,7 @@ schemes:
     build:
       targets:
         DualCastAudioDriver: all
+  DualCastAudioSink:
+    build:
+      targets:
+        DualCastAudioSink: all

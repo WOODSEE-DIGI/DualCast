@@ -20,6 +20,7 @@ final class SwitcherManager {
         static let slotA = "switcher.slotA"
         static let slotB = "switcher.slotB"
         static let outputName = "switcher.outputName"
+        static let appAudio = "switcher.appAudio"
     }
 
     var slotSourceNames: [String] {
@@ -63,14 +64,67 @@ final class SwitcherManager {
     /// Multi-destination RTMP streaming fed from the active programme slot.
     let streaming = StreamingManager()
 
+    /// Shared so the app delegate's menu-bar status item can observe the same
+    /// state the SwiftUI UI renders.
+    static let shared = SwitcherManager()
+
+    /// True only while at least one RTMP destination is actually publishing.
+    /// NDI relay/tally state must not report "on air" on its own.
+    var isOnAir: Bool {
+        streaming.destinations.contains { $0.isLive }
+    }
+
+    /// Names of the destinations currently publishing, for the menu-bar tooltip.
+    var onAirDestinationNames: [String] {
+        streaming.destinations.filter(\.isLive).map(\.name)
+    }
+
     // MARK: - Internals
 
     private let finder = NDIFinder()
     private let hotkeys = GlobalHotKey()
+    private let cameraBridge = CameraVideoBridge()
+    // Feature removed (see appAudioEnabled): never constructed, so
+    // AVFoundation/AudioToolbox never enter the process.
+
+    /// Crash-bisect switches. The app is sandboxed, so `defaults write` from
+    /// Terminal lands in the wrong plist — read env vars instead (launch the
+    /// binary directly):
+    ///   DUALCAST_BRIDGE_OFF=1 \
+    ///     /Applications/DualCastSwitcher.app/Contents/MacOS/DualCastSwitcher
+    private static func debugFlag(key: String, env: String) -> Bool {
+        if let v = ProcessInfo.processInfo.environment[env], !v.isEmpty, v != "0" {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: key)
+    }
+    private let debugBridgeDisabled =
+        debugFlag(key: "debug.bridgeDisabled", env: "DUALCAST_BRIDGE_OFF")
+
+    /// REMOVED FEATURE (2026-12-30): the in-app AVAudioEngine "App Audio
+    /// Source". Its AudioToolbox threads were present in every crash of the
+    /// Switcher this session, and the pre-session app (no audio engine) never
+    /// crashed. Meld/OBS gets audio via the "DualCast Audio" HAL driver
+    /// device instead (the ring buffer + handleActiveAudioFrame path below,
+    /// which uses no AVFoundation). This property now reports false always.
+    var appAudioEnabled: Bool {
+        get { false }
+        set {
+            if newValue {
+                errorMessage = "App Audio was removed — it caused the crashes. Use the “DualCast Audio” device under Virtual Audio instead."
+            }
+        }
+    }
     private var engine: RelayEngine?
     private var finderStarted = false
-    private var audioRingBuffer: UnsafeMutablePointer<DualCastAudioRingBuffer>?
-    private var audioConvertBuffer: [Float] = []
+    // Shared between the main thread (open/close/start) and the NDI audio
+    // capture thread (handleActiveAudioFrame). The capture thread resizing
+    // the Swift array while main touched the same storage was a heap
+    // data race that crashed the main thread later in SwiftUI hit-testing.
+    private let audioStateLock = NSLock()
+    @ObservationIgnored nonisolated(unsafe) private var diagAudioCount = 0  // diagnostic only, races harmless
+    nonisolated(unsafe) private var audioRingBuffer: UnsafeMutablePointer<DualCastAudioRingBuffer>?
+    nonisolated(unsafe) private var audioConvertBuffer: [Float] = []
     private var statusPollTask: Task<Void, Never>?
     private var reconnectTasks: [Int: Task<Void, Never>] = [:]
     /// Set by bootstrap when both slots are assigned: keeps retrying start()
@@ -88,6 +142,8 @@ final class SwitcherManager {
             defaults.string(forKey: DefaultsKey.slotB) ?? ""
         ]
         outputName = defaults.string(forKey: DefaultsKey.outputName) ?? "DualCast Active Display"
+        // appAudio feature removed — nothing to restore; ring buffer serves
+        // the DualCast Audio HAL driver only.
         syncCameraExtensionAssignments()
         registerHotkeys()
     }
@@ -162,6 +218,7 @@ final class SwitcherManager {
             }
             self.engine = engine
             openAudioRingBuffer()
+            if !debugBridgeDisabled { cameraBridge.start() }
             isRunning = true
             autoStartWanted = false
             errorMessage = nil
@@ -182,6 +239,7 @@ final class SwitcherManager {
             await engine.stop()
         }
         engine = nil
+        cameraBridge.stop()
         closeAudioRingBuffer()
         isRunning = false
         outputReceivers = 0
@@ -246,6 +304,12 @@ final class SwitcherManager {
         engine.onActiveVideoFrame = { [weak self] frame in
             self?.streaming.publish(video: frame)
         }
+        // Both slots feed the camera extension rings so Meld gets an
+        // independent webcam per slot, not just the programme output.
+        engine.onSlotVideoFrame = { [weak self] slot, frame in
+            guard let self, !self.debugBridgeDisabled else { return }
+            self.cameraBridge.publish(slot: slot, frame: frame)
+        }
     }
 
     private func handleReceiverStatus(slot: Int, status: NDIReceiver.Status) {
@@ -257,69 +321,86 @@ final class SwitcherManager {
     // MARK: - Virtual audio driver ring buffer
 
     private func openAudioRingBuffer() {
-        guard audioRingBuffer == nil else { return }
-        audioRingBuffer = DualCastAudioRingBufferOpen(true)
-        if audioRingBuffer == nil {
-            NSLog("[Switcher] Failed to open audio ring buffer")
-        } else {
-            NSLog("[Switcher] Audio ring buffer opened")
+        audioStateLock.withLock {
+            guard audioRingBuffer == nil else { return }
+            audioRingBuffer = DualCastAudioRingBufferOpen(true)
+            if audioRingBuffer == nil {
+                NSLog("[Switcher] Failed to open audio ring buffer")
+            } else {
+                NSLog("[Switcher] Audio ring buffer opened")
+            }
         }
     }
 
     private func closeAudioRingBuffer() {
-        guard let buffer = audioRingBuffer else { return }
-        DualCastAudioRingBufferClose(buffer, true)
-        audioRingBuffer = nil
-        audioConvertBuffer.removeAll()
-        NSLog("[Switcher] Audio ring buffer closed")
+        audioStateLock.withLock {
+            guard let buffer = audioRingBuffer else { return }
+            DualCastAudioRingBufferClose(buffer, true)
+            audioRingBuffer = nil
+            audioConvertBuffer.removeAll()
+            NSLog("[Switcher] audio ring buffer closed")
+        }
     }
 
-    private func handleActiveAudioFrame(_ frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
-        guard let ringBuffer = audioRingBuffer else { return }
-
-        let sampleRate = Int(frame.pointee.sample_rate)
-        let channels = Int(frame.pointee.no_channels)
-        let samples = Int(frame.pointee.no_samples)
-        let fourCC = frame.pointee.FourCC
-
-        // 'FLTP' FourCC used by NDI for planar 32-bit float audio.
-        let fourCC_FLTP = UInt32(Character("F").asciiValue!) |
-                          (UInt32(Character("L").asciiValue!) << 8) |
-                          (UInt32(Character("T").asciiValue!) << 16) |
-                          (UInt32(Character("P").asciiValue!) << 24)
-
-        guard sampleRate == DUALCAST_AUDIO_SAMPLE_RATE,
-              channels == DUALCAST_AUDIO_CHANNELS,
-              samples > 0,
-              fourCC == fourCC_FLTP else {
-            return
+    /// Runs on the NDI audio capture thread (RelayEngine.forwardAudio). Every
+    /// field it touches is @MainActor-owned, so the whole body executes under
+    /// `audioStateLock` and is marked nonisolated to say so honestly.
+    nonisolated private func handleActiveAudioFrame(_ frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
+        // TEMP DIAGNOSTIC (one line per 150 calls ≈ every 5 s of audio):
+        // proves whether NDI audio arrives and in what format.
+        if diagAudioCount % 150 == 0 {
+            diagAudioCount += 1
+            let f = frame.pointee
+            NSLog("[Switcher][AUDIODIAG] rate=%d ch=%d samples=%d fourCC=%.4s ring=%d",
+                  f.sample_rate, f.no_channels, f.no_samples,
+                  withUnsafeBytes(of: f.FourCC) { $0.baseAddress!.assumingMemoryBound(to: CChar.self) },
+                  audioStateLock.withLock { audioRingBuffer != nil } ? 1 : 0)
+        } else {
+            diagAudioCount += 1
         }
 
-        let needed = samples * channels
-        if audioConvertBuffer.count < needed {
-            audioConvertBuffer = [Float](repeating: 0, count: needed)
-        }
+        audioStateLock.withLock {
+            guard let ringBuffer = audioRingBuffer else { return }
 
-        // NDI FLTP is planar: all channels in one buffer, separated by channel_stride_in_bytes.
-        guard let base = frame.pointee.p_data else { return }
-        let stride = Int(frame.pointee.channel_stride_in_bytes)
-        var channelPointers: [UnsafePointer<Float>] = []
-        for ch in 0..<channels {
-            let channelBase = base.advanced(by: ch * stride)
-            channelBase.withMemoryRebound(to: Float.self, capacity: samples) { ptr in
-                channelPointers.append(ptr)
+            // 'FLTP' FourCC used by NDI for planar 32-bit float audio.
+            let fourCC_FLTP = UInt32(Character("F").asciiValue!) |
+                              (UInt32(Character("L").asciiValue!) << 8) |
+                              (UInt32(Character("T").asciiValue!) << 16) |
+                              (UInt32(Character("P").asciiValue!) << 24)
+
+            let sampleRate = Int(frame.pointee.sample_rate)
+            let channels = Int(frame.pointee.no_channels)
+            let samples = Int(frame.pointee.no_samples)
+            let fourCC = frame.pointee.FourCC
+
+            guard sampleRate == DUALCAST_AUDIO_SAMPLE_RATE,
+                  channels == DUALCAST_AUDIO_CHANNELS,
+                  samples > 0,
+                  fourCC == fourCC_FLTP else {
+                return
             }
-        }
 
-        for i in 0..<samples {
+            // NDI FLTP is planar: all channels in one buffer, separated by channel_stride_in_bytes.
+            guard let base = frame.pointee.p_data else { return }
+            let stride = Int(frame.pointee.channel_stride_in_bytes)
+            let needed = samples * channels
+            if audioConvertBuffer.count < needed {
+                audioConvertBuffer = [Float](repeating: 0, count: needed)
+            }
+
             for ch in 0..<channels {
-                audioConvertBuffer[i * channels + ch] = channelPointers[ch][i]
+                let channelBase = base.advanced(by: ch * stride)
+                channelBase.withMemoryRebound(to: Float.self, capacity: samples) { ptr in
+                    for i in 0..<samples {
+                        audioConvertBuffer[i * channels + ch] = ptr[i]
+                    }
+                }
             }
-        }
 
-        audioConvertBuffer.withUnsafeBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else { return }
-            _ = DualCastAudioRingBufferWrite(ringBuffer, baseAddress, UInt32(samples))
+            audioConvertBuffer.withUnsafeBufferPointer { buffer in
+                guard let baseAddress = buffer.baseAddress else { return }
+                _ = DualCastAudioRingBufferWrite(ringBuffer, baseAddress, UInt32(samples))
+            }
         }
     }
 

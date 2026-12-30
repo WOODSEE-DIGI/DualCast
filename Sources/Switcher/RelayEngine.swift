@@ -35,6 +35,10 @@ final class RelayEngine: @unchecked Sendable {
     /// Called on the capture thread for video frames from the currently active slot.
     /// The frame pointer is only valid for the duration of the callback.
     var onActiveVideoFrame: ((UnsafePointer<NDIlib_video_frame_v2_t>) -> Void)?
+    /// Called on the capture thread for EVERY slot's video frames, before the
+    /// active-slot filter — used to feed both slots into the camera
+    /// extension's shared-memory rings.
+    var onSlotVideoFrame: ((Int, UnsafePointer<NDIlib_video_frame_v2_t>) -> Void)?
     /// Called on the capture thread for audio frames from the currently active slot.
     var onActiveAudioFrame: ((UnsafePointer<NDIlib_audio_frame_v3_t>) -> Void)?
 
@@ -161,8 +165,10 @@ final class RelayEngine: @unchecked Sendable {
             activeSlot = slot
             return true
         }
-        if changed, let callback = onActiveSlotChanged {
-            Task { @MainActor in callback(slot) }
+        if changed {
+            if let callback = onActiveSlotChanged {
+                Task { @MainActor in callback(slot) }
+            }
         }
     }
 
@@ -222,6 +228,9 @@ final class RelayEngine: @unchecked Sendable {
     private func forward(_ frame: UnsafePointer<NDIlib_video_frame_v2_t>, from slot: Int) {
         updateStats(for: slot)
         maybeRenderPreview(frame, for: slot)
+
+        // Per-slot tap (camera extension rings) sees both slots.
+        onSlotVideoFrame?(slot, frame)
 
         let isActive = stateLock.withLock { activeSlot == slot }
         guard isActive else { return }
