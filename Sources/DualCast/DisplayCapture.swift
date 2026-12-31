@@ -379,37 +379,42 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
             sampleRate: sampleRate,
             framesPerSecond: audioFramesPerSecond
         )
-        guard let frame = audioFrameBuffer.append(planar: UnsafePointer(planar), sampleCount: sampleCount) else { return }
+        // Drain ALL complete frames from this SCK chunk, not just one: SCK
+        // delivers audio in irregular bursts, so emitting one frame per
+        // callback created 100-200 ms gaps followed by bursts on the wire.
+        let frames = audioFrameBuffer.append(planar: UnsafePointer(planar), sampleCount: sampleCount)
         let frameSampleCount = audioFrameBuffer.frameSampleCount
 
-        // Verify the buffered frame is not silent before sending.
-        var bufferedPeak: Float = 0
-        for channel in 0..<channelCount {
-            var channelPeak: Float = 0
-            vDSP_maxmgv(
-                frame.withUnsafeBufferPointer { $0.baseAddress!.advanced(by: channel * frameSampleCount) },
-                1,
-                &channelPeak,
-                vDSP_Length(frameSampleCount)
-            )
-            bufferedPeak = max(bufferedPeak, channelPeak)
-        }
+        for frame in frames {
+            // Verify the buffered frame is not silent before sending.
+            var bufferedPeak: Float = 0
+            for channel in 0..<channelCount {
+                var channelPeak: Float = 0
+                vDSP_maxmgv(
+                    frame.withUnsafeBufferPointer { $0.baseAddress!.advanced(by: channel * frameSampleCount) },
+                    1,
+                    &channelPeak,
+                    vDSP_Length(frameSampleCount)
+                )
+                bufferedPeak = max(bufferedPeak, channelPeak)
+            }
 
-        frame.withUnsafeBufferPointer { frameBuffer in
-            sender.send(
-                fltpPlanarData: frameBuffer.baseAddress!,
-                channelCount: channelCount,
-                sampleRate: sampleRate,
-                sampleCount: frameSampleCount
-            )
-        }
+            frame.withUnsafeBufferPointer { frameBuffer in
+                sender.send(
+                    fltpPlanarData: frameBuffer.baseAddress!,
+                    channelCount: channelCount,
+                    sampleRate: sampleRate,
+                    sampleCount: frameSampleCount
+                )
+            }
 
-        audioTXCount += 1
-        if audioTXCount % 100 == 1 || bufferedPeak == 0 {
-            Self.logger.debug("Sent audio frame #\(self.audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
-            #if DEBUG
-            audioDebugLog("frame #\(audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
-            #endif
+            audioTXCount += 1
+            if audioTXCount % 100 == 1 || bufferedPeak == 0 {
+                Self.logger.debug("Sent audio frame #\(self.audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
+                #if DEBUG
+                audioDebugLog("frame #\(audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
+                #endif
+            }
         }
     }
 
@@ -483,6 +488,11 @@ private final class AudioFrameBuffer: @unchecked Sendable {
     private var sampleRate: Int = 0
     private var framesPerSecond: Int = 30
 
+    /// Maximum queued audio before dropping oldest whole frames (~200 ms at
+    /// 30 fps). Keeps latency bounded if SCK delivers a large catch-up burst.
+    private static let maxBufferedFrames = 6
+    private static let maxFramesPerAppend = 8
+
     var frameSampleCount: Int { max(1, sampleRate / framesPerSecond) }
 
     func configure(channelCount: Int, sampleRate: Int, framesPerSecond: Int) {
@@ -495,10 +505,12 @@ private final class AudioFrameBuffer: @unchecked Sendable {
         }
     }
 
-    /// Append planar samples and return one complete frame if available.
-    /// The returned array is [ch0 frame][ch1 frame]... in NDI FLTP order.
-    func append(planar: UnsafePointer<Float>, sampleCount: Int) -> [Float]? {
-        guard sampleCount > 0, channelCount > 0 else { return nil }
+    /// Append planar samples and drain all complete frames as NDI FLTP buffers
+    /// ([ch0 frame][ch1 frame]... per frame). SCK audio arrives in irregular
+    /// bursts; emitting every complete frame immediately keeps the network
+    /// stream at a steady 48 kHz instead of gapping and bunching up.
+    func append(planar: UnsafePointer<Float>, sampleCount: Int) -> [[Float]] {
+        guard sampleCount > 0, channelCount > 0 else { return [] }
 
         for channel in 0..<channelCount {
             let source = UnsafeBufferPointer(start: planar.advanced(by: channel * sampleCount), count: sampleCount)
@@ -506,15 +518,26 @@ private final class AudioFrameBuffer: @unchecked Sendable {
         }
 
         let frameSize = frameSampleCount
-        guard channels.allSatisfy({ $0.count >= frameSize }) else { return nil }
-
-        var frame = [Float]()
-        frame.reserveCapacity(frameSize * channelCount)
-        for channel in 0..<channelCount {
-            frame.append(contentsOf: channels[channel].prefix(frameSize))
-            channels[channel].removeFirst(frameSize)
+        let bufferedFrames = channels[0].count / frameSize
+        if bufferedFrames > Self.maxBufferedFrames {
+            let drop = (bufferedFrames - Self.maxBufferedFrames) * frameSize
+            for channel in 0..<channelCount {
+                channels[channel].removeFirst(min(drop, channels[channel].count))
+            }
         }
-        return frame
+
+        var frames: [[Float]] = []
+        while frames.count < Self.maxFramesPerAppend,
+              channels.allSatisfy({ $0.count >= frameSize }) {
+            var frame = [Float]()
+            frame.reserveCapacity(frameSize * channelCount)
+            for channel in 0..<channelCount {
+                frame.append(contentsOf: channels[channel].prefix(frameSize))
+                channels[channel].removeFirst(frameSize)
+            }
+            frames.append(frame)
+        }
+        return frames
     }
 
     /// Discard any partial samples (called on stop to avoid stale audio).
