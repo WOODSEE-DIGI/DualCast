@@ -14,8 +14,8 @@ final class VirtualCameraDevice: NSObject, CMIOExtensionDeviceSource {
     private(set) var device: CMIOExtensionDevice!
     private let streamSource: VirtualCameraStreamSource
 
-    init(localizedName: String, deviceID: UUID, legacyDeviceID: String, slot: Int) {
-        self.streamSource = VirtualCameraStreamSource(slot: slot)
+    init(localizedName: String, deviceID: UUID, legacyDeviceID: String, slot: Int, displayName: String? = nil) {
+        self.streamSource = VirtualCameraStreamSource(slot: slot, displayName: displayName ?? localizedName)
         super.init()
 
         self.device = CMIOExtensionDevice(

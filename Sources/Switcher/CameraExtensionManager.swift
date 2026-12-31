@@ -44,6 +44,9 @@ final class CameraExtensionManager: NSObject, ObservableObject, OSSystemExtensio
 
     private func startMonitoring() {
         refreshState()
+        if ProcessInfo.processInfo.environment["DUALCAST_UPDATE_CAMERA_EXTENSION"] == "1" {
+            activate(force: true)
+        }
         NotificationCenter.default.addObserver(
             forName: .AVCaptureDeviceWasConnected, object: nil, queue: .main
         ) { [weak self] _ in
@@ -79,8 +82,9 @@ final class CameraExtensionManager: NSObject, ObservableObject, OSSystemExtensio
         }
     }
 
-    func activate() {
-        guard activationState != .activating, activationState != .activated else { return }
+    func activate(force: Bool = false) {
+        guard activationState != .activating,
+              force || activationState != .activated else { return }
         activationState = .activating
         lastError = nil
 

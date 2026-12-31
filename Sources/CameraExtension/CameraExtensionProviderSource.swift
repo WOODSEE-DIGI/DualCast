@@ -22,13 +22,15 @@ final class CameraExtensionProviderSource: NSObject, CMIOExtensionProviderSource
                 localizedName: "DualCast Display 1",
                 deviceID: UUID(uuidString: "A1B2C3D4-E5F6-7890-A1B2-C3D4E5F67890")!,
                 legacyDeviceID: "DualCastDisplay1",
-                slot: 0
+                slot: 0,
+                displayName: "DualCast Display 1"
             ),
             VirtualCameraDevice(
                 localizedName: "DualCast Display 2",
                 deviceID: UUID(uuidString: "B2C3D4E5-F6A7-8901-B2C3-D4E5F6A78901")!,
                 legacyDeviceID: "DualCastDisplay2",
-                slot: 1
+                slot: 1,
+                displayName: "DualCast Display 2"
             )
         ]
     }

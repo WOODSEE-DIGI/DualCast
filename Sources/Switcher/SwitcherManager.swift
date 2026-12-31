@@ -55,6 +55,7 @@ final class SwitcherManager {
     private(set) var outputOnProgram = false
     private(set) var outputOnPreview = false
     private(set) var slotAudioAlive: [Int: Bool] = [:]
+    private(set) var slotVideoAlive: [Int: Bool] = [:]
     private(set) var ndiAvailable = false
     private(set) var ndiVersion = ""
     private(set) var syphonEnabled = false
@@ -98,6 +99,9 @@ final class SwitcherManager {
     private let audioStateLock = NSLock()
     nonisolated(unsafe) private var audioConvertBuffer: [Float] = []
     private var statusPollTask: Task<Void, Never>?
+    /// Tracks how long a connected source has sent zero video frames so we can
+    /// reattach its receiver after a silent stall (sender stopped publishing).
+    private var slotStallSince: [Int: Date] = [:]
     private var reconnectTasks: [Int: Task<Void, Never>] = [:]
     /// Set by bootstrap when both slots are assigned: keeps retrying start()
     /// as discovery results arrive (sources can take a few seconds to appear).
@@ -359,8 +363,8 @@ final class SwitcherManager {
         let wanted = slotSourceNames[slot]
         guard !wanted.isEmpty,
               let match = discoveredSources.first(where: { $0.name == wanted }) else { return }
-        // Skip if the slot is already healthy.
-        if case .receiving = slotStatuses[slot] { return }
+        // Skip if the slot is healthy (connected AND actually sending video).
+        if case .receiving = slotStatuses[slot], slotVideoAlive[slot] != false { return }
         engine.attach(slot: slot, source: match)
         // A slot restored from UserDefaults may not have been discovered when
         // start() ran; apply the restored programme selection once it attaches.
@@ -397,7 +401,9 @@ final class SwitcherManager {
                         engine.outputConnectionCount,
                         engine.outputTally,
                         engine.audioAlive(for: 0),
-                        engine.audioAlive(for: 1)
+                        engine.audioAlive(for: 1),
+                        engine.videoAlive(for: 0),
+                        engine.videoAlive(for: 1)
                     )
                 }.value
                 self.outputReceivers = status.0
@@ -405,6 +411,21 @@ final class SwitcherManager {
                 self.outputOnPreview = status.1.onPreview
                 self.slotAudioAlive[0] = status.2
                 self.slotAudioAlive[1] = status.3
+                self.slotVideoAlive[0] = status.4
+                self.slotVideoAlive[1] = status.5
+                for slot in 0..<RelayEngine.slotCount {
+                    let videoAlive = slot == 0 ? status.4 : status.5
+                    if videoAlive, case .receiving = self.slotStatuses[slot] {
+                        self.slotStallSince[slot] = nil
+                    } else if !videoAlive, case .receiving = self.slotStatuses[slot] {
+                        let since = self.slotStallSince[slot] ?? Date()
+                        self.slotStallSince[slot] = since
+                        if Date().timeIntervalSince(since) >= 5 {
+                            self.slotStallSince[slot] = nil
+                            self.attemptReconnect(for: slot)
+                        }
+                    }
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }

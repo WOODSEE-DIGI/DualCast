@@ -9,8 +9,10 @@
 //  sockets but blocked POSIX shared memory and remote NDI.
 //
 
+import CoreGraphics
 import CoreMedia
 import CoreMediaIO
+import CoreText
 import CoreVideo
 import Foundation
 import Network
@@ -21,6 +23,8 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
     private let formatDescription: CMFormatDescription
     private let slot: Int
     private let fps: Int32
+    private let displayName: String
+    private lazy var noFeedFrame: Data = Self.makeNoFeedFrame(displayName: displayName)
 
     private var streaming = false
     private var pixelBufferPool: CVPixelBufferPool?
@@ -29,8 +33,9 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
     static let width: Int32 = Int32(DualCastFrameLink.frameWidth)
     static let height: Int32 = Int32(DualCastFrameLink.frameHeight)
 
-    init(slot: Int, fps: Int32 = 30) {
+    init(slot: Int, displayName: String, fps: Int32 = 30) {
         self.slot = slot
+        self.displayName = displayName
         self.fps = fps
 
         var fmt: CMFormatDescription?
@@ -148,14 +153,9 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
                 got = true
             }
             if !got, Date().timeIntervalSince(lastFrameAt) > 1.0 {
-                // Host relay not running yet: keep capture clients alive
-                // with a dark-grey placeholder.
-                var grey = [UInt8](repeating: 0, count: DualCastFrameLink.frameBytes)
-                grey.withUnsafeMutableBytes { raw in
-                    let words = raw.bindMemory(to: UInt32.self)
-                    for i in 0..<words.count { words[i] = 0xFF20_2020 }
-                }
-                emit(frame: Data(grey))
+                // No frames from the host: keep capture clients alive with an
+                // explicit "NO FEED" placeholder rather than a blank grey box.
+                emit(frame: noFeedFrame)
             }
             Thread.sleep(forTimeInterval: tick)
         }
@@ -275,5 +275,55 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
         ) == noErr, let sampleBuffer else { return }
 
         stream.send(sampleBuffer, discontinuity: [], hostTimeInNanoseconds: UInt64(mach_absolute_time()))
+    }
+
+    /// Renders a dark-grey BGRA placeholder with a centered "NO FEED" message
+    /// so Meld/OBS makes it obvious the NDI source isn't sending video.
+    private static func makeNoFeedFrame(displayName: String) -> Data {
+        let w = Int(width), h = Int(height), stride = DualCastFrameLink.frameStride
+        var bytes = [UInt8](repeating: 0x20, count: stride * h)
+        for i in Swift.stride(from: 3, to: bytes.count, by: 4) { bytes[i] = 0xFF }
+
+        return bytes.withUnsafeMutableBytes { raw in
+            let ctx = CGContext(
+                data: raw.baseAddress,
+                width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: stride,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue |
+                            CGBitmapInfo.byteOrder32Little.rawValue
+            )!
+            // CoreGraphics uses a bottom-left origin.
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.25, blue: 0.25, alpha: 1.0))
+            ctx.fillEllipse(in: CGRect(x: CGFloat(w) / 2 - 22, y: CGFloat(h) / 2 + 90, width: 44, height: 44))
+
+            drawCentered(displayName.uppercased() + " — NO FEED",
+                         font: "HelveticaNeue-Bold", size: 54,
+                         color: CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+                         atY: CGFloat(h) / 2 + 20, in: ctx, width: CGFloat(w))
+            drawCentered("Waiting for NDI video from Switcher",
+                         font: "HelveticaNeue", size: 28,
+                         color: CGColor(red: 0.75, green: 0.75, blue: 0.75, alpha: 1),
+                         atY: CGFloat(h) / 2 - 45, in: ctx, width: CGFloat(w))
+            return Data(raw)
+        }
+    }
+
+    private static func drawCentered(_ text: String, font: String, size: CGFloat,
+                                     color: CGColor, atY y: CGFloat,
+                                     in ctx: CGContext, width: CGFloat) {
+        let attr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0)!
+        CFAttributedStringReplaceString(attr, CFRangeMake(0, 0), text as CFString)
+        let length = CFAttributedStringGetLength(attr)
+        CFAttributedStringSetAttribute(
+            attr, CFRangeMake(0, length), kCTFontAttributeName,
+            CTFontCreateWithName(font as CFString, size, nil)
+        )
+        CFAttributedStringSetAttribute(attr, CFRangeMake(0, length), kCTForegroundColorAttributeName, color)
+        let line = CTLineCreateWithAttributedString(attr)
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        ctx.textPosition = CGPoint(x: (width - bounds.width) / 2 - bounds.origin.x,
+                                   y: y - bounds.origin.y - bounds.height / 2)
+        CTLineDraw(line, ctx)
     }
 }

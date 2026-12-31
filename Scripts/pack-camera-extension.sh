@@ -19,6 +19,10 @@ set -euo pipefail
 
 APP="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
 APPEX="${APP}/Contents/PlugIns/DualCastCameraExtension.appex"
+if [[ ! -d "$APPEX" ]]; then
+    # Xcodegen's extensionkit-extension embeds here on newer Xcode versions.
+    APPEX="${APP}/Contents/Extensions/DualCastCameraExtension.appex"
+fi
 SYSX_DIR="${APP}/Contents/Library/SystemExtensions"
 EXT_ID="com.woodseedigi.DualCastSwitcher.CameraExtension"
 SYSX="${SYSX_DIR}/${EXT_ID}.systemextension"
