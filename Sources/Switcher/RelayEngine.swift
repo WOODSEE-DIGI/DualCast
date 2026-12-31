@@ -243,7 +243,6 @@ final class RelayEngine: @unchecked Sendable {
             syphonOutput.publish(frame)
         }
 
-        // Multi-destination streaming taps the same active programme feed.
         onActiveVideoFrame?(frame)
     }
 

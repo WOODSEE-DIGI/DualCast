@@ -10,11 +10,6 @@
 
 name: DualCast
 
-packages:
-  HaishinKit:
-    url: https://github.com/HaishinKit/HaishinKit.swift
-    from: "2.3.2"
-
 options:
   bundleIdPrefix: com.woodseedigi
   deploymentTarget:
@@ -194,10 +189,6 @@ targets:
           - "$(inherited)"
           - "@executable_path/../Frameworks"
     dependencies:
-      - package: HaishinKit
-        product: HaishinKit
-      - package: HaishinKit
-        product: RTMPHaishinKit
       - framework: Vendor/NDI/libndi.dylib
         embed: true
         codeSign: true
@@ -209,34 +200,6 @@ targets:
       - target: DualCastAudioDriver
         embed: false
       - sdk: SystemExtensions.framework
-
-  DualCastAudioSink:
-    type: application
-    platform: macOS
-    sources:
-      - path: Sources/AudioSink
-      - path: Sources/Shared/DualCastAudioRingBuffer.c
-    info:
-      path: Resources/AudioSinkInfo.plist
-      properties:
-        CFBundleName: DualCast Audio Sink
-        CFBundleDisplayName: DualCast Audio Sink
-        CFBundleExecutable: DualCastAudioSink
-        CFBundlePackageType: APPL
-        NSPrincipalClass: NSApplication
-        LSMinimumSystemVersion: "14.0"
-        NSHumanReadableCopyright: "woodsee"
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCastAudioSink
-        PRODUCT_NAME: DualCastAudioSink
-        DEVELOPMENT_TEAM: 3BMZ2ULZ54
-        SWIFT_VERSION: "5.0"          # standalone helper; skip Swift-6 migration
-        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Vendor/NDI/DualCast-Bridging-Header.h"
-        HEADER_SEARCH_PATHS:
-          - "$(SRCROOT)/Vendor/NDI/include"
-          - "$(SRCROOT)/Sources/Shared"
-        ENABLE_DEBUG_DYLIB: NO
 
   DualCastAudioDriver:
     type: bundle
@@ -250,8 +213,18 @@ targets:
         CFBundleName: DualCast Audio
         CFBundleDisplayName: DualCast Audio
         CFBundlePackageType: BNDL
+        CFBundleExecutable: DualCastAudioDriver
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "woodsee"
+        CFPlugInDynamicRegistration: false
+        CFPlugInFactories:
+          F9DF94CE-B5D8-4509-A047-B67729195998: AudioServerPlugInFactory
+        CFPlugInTypes:
+          443ABAB8-E7B3-491A-B985-BEB9187030DB:
+            - F9DF94CE-B5D8-4509-A047-B67729195998
+        AudioServerPlugIn_LoadingConditions:
+          IOService Matching:
+            - IOProviderClass: IOPlatformExpertDevice
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.woodseedigi.DualCastSwitcher.AudioDriver
@@ -287,7 +260,3 @@ schemes:
     build:
       targets:
         DualCastAudioDriver: all
-  DualCastAudioSink:
-    build:
-      targets:
-        DualCastAudioSink: all

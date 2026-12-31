@@ -3,8 +3,7 @@
 //  DualCast Switcher
 //
 //  Control surface: two input slots with live previews and programme state,
-//  source pickers, output (relay) status, stream destinations and hotkey hints.
-//  ON AIR is reserved for actual RTMP streaming, never for relay/tally state.
+//  source pickers, output (relay) status, virtual audio monitoring and hotkey hints.
 //
 
 import SwiftUI
@@ -12,13 +11,6 @@ import SwiftUI
 struct SwitcherContentView: View {
     @Environment(SwitcherManager.self) private var manager
     @StateObject private var cameraManager = CameraExtensionManager.shared
-    @State private var showingAddDestination = false
-    @State private var newName = ""
-    @State private var newServer = ""
-    @State private var newKey = ""
-    @State private var newBitrate = "6000"
-    @State private var editingDestination: StreamingDestination?
-    @State private var editingKey = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -61,26 +53,10 @@ struct SwitcherContentView: View {
 
             controls
             Divider()
-            streamingSection
-            Divider()
             footer
         }
         .padding(18)
         .frame(minWidth: 720)
-        .overlay {
-            if manager.isOnAir {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(.red, lineWidth: 3)
-                    .padding(1)
-                    .allowsHitTesting(false)
-            }
-        }
-        .background(
-            OnAirTitlebarAccessor(onAir: manager.isOnAir)
-                .allowsHitTesting(false)
-        )
-        .sheet(isPresented: $showingAddDestination) { addDestinationSheet }
-        .sheet(item: $editingDestination) { destination in editKeySheet(for: destination) }
     }
 
     private var virtualCameraBanner: some View {
@@ -90,13 +66,15 @@ struct SwitcherContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Virtual Cameras")
                     .font(.callout.weight(.semibold))
-                Text("Exposes Slot A and Slot B to OBS as separate webcams")
+                Text(cameraManager.activationState == .activated
+                     ? "DualCast Display 1 & 2 are available to Meld and OBS"
+                     : "Exposes Slot A and Slot B to Meld and OBS as separate webcams")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Button(cameraManager.activationState == .activated ? "Activated" : "Activate Cameras") {
+                Button(cameraManager.activationState == .activated ? "Cameras Active" : "Activate Cameras") {
                     cameraManager.activate()
                 }
                 .disabled(cameraManager.activationState == .activated || cameraManager.activationState == .activating)
@@ -138,47 +116,17 @@ struct SwitcherContentView: View {
     }
 
     private var virtualAudioBanner: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Image(systemName: "speaker.wave.2.fill")
-                    .foregroundStyle(.green)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Virtual Audio")
-                        .font(.callout.weight(.semibold))
-                    Text("Routes the active slot's NDI audio to a system audio device")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Copy Install Command") {
-                    let command = "cd \"/Users/shootymax/GitHub/Active Work/FUSV/DualCast\" && sudo ./Scripts/install-audio-driver.sh"
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(command, forType: .string)
-                }
-                // NB: no .help() tooltips here — the SwiftUI TooltipBridge
-                // dynamic-tooltip path crashes this app on macOS 27 (SIGSEGV
-                // in MainActor.assumeIsolated during NSTrackingArea mouse
-                // entry) whenever the pointer hovers a help-bearing control.
-            }
-
-            Divider()
-
-            HStack(spacing: 10) {
-                Image(systemName: "waveform.circle.fill")
-                    .foregroundStyle(manager.appAudioEnabled ? Color.accentColor : Color.secondary)
-                Button {
-                    manager.appAudioEnabled.toggle()
-                } label: {
-                    Text(manager.appAudioEnabled
-                         ? "App Audio Source: ON"
-                         : "App Audio Source: OFF")
-                }
-                .buttonStyle(.bordered)
-                Text("— pick “DualCast Switcher” under Meld/OBS Application Audio")
+        HStack {
+            Image(systemName: "waveform.circle.fill")
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Virtual Audio — DualCast Audio (Virtual)")
+                    .font(.callout.weight(.semibold))
+                Text("Active slot NDI audio is sent only to the “DualCast Audio” input device. Switcher never plays to your speakers — mix, mute, and monitor in Meld.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
             }
+            Spacer()
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
@@ -196,9 +144,7 @@ struct SwitcherContentView: View {
             }
             Spacer()
             if manager.isRunning {
-                if manager.isOnAir {
-                    badge("ON AIR", .red)
-                } else if manager.outputOnProgram {
+                if manager.outputOnProgram {
                     badge("PROGRAM", .accentColor)
                 } else if manager.outputOnPreview {
                     badge("PREVIEW", .green)
@@ -247,127 +193,12 @@ struct SwitcherContentView: View {
         }
     }
 
-    private var streamingSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Stream Destinations", systemImage: "broadcast")
-                    .font(.headline)
-                Spacer()
-                Button("Start All") { Task { await manager.streaming.startAll() } }
-                    .disabled(!manager.isRunning)
-                Button("Stop All") { Task { await manager.streaming.stopAll() } }
-            }
-
-            ForEach(manager.streaming.destinations) { destination in
-                HStack(spacing: 8) {
-                    Toggle("", isOn: Binding(
-                        get: { destination.isEnabled },
-                        set: { manager.streaming.setEnabled($0, for: destination.id) }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(destination.name).font(.callout.weight(.semibold))
-                        Text(destination.serverURL).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(destination.status)
-                        .font(.caption)
-                        .foregroundStyle(destination.isLive ? .green : .secondary)
-                    Button {
-                        editingKey = ""
-                        editingDestination = destination
-                    } label: {
-                        Image(systemName: "key.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    if destination.isLive {
-                        Button("Stop") { Task { await manager.streaming.stop(id: destination.id) } }
-                    } else {
-                        Button("Start") { Task { await manager.streaming.start(id: destination.id) } }
-                            .disabled(!manager.isRunning)
-                    }
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor)))
-            }
-
-            if let error = manager.streaming.lastError {
-                Text(error).font(.caption).foregroundStyle(.red)
-            }
-
-            Button("Add Destination") { showingAddDestination = true }
-                .font(.caption)
-        }
-    }
-
-    private var addDestinationSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("New Stream Destination").font(.title3.bold())
-            TextField("Name (e.g. Twitch)", text: $newName)
-            TextField("RTMP server URL", text: $newServer)
-            SecureField("Stream key (stored in Keychain)", text: $newKey)
-            TextField("Bitrate kbps", text: $newBitrate)
-            HStack {
-                Spacer()
-                Button("Cancel") { showingAddDestination = false }
-                Button("Add") {
-                    do {
-                        try manager.streaming.addDestination(
-                            name: newName,
-                            serverURL: newServer,
-                            streamKey: newKey,
-                            bitrateKbps: Int(newBitrate) ?? 6000
-                        )
-                        newName = ""; newServer = ""; newKey = ""
-                        showingAddDestination = false
-                    } catch {
-                        manager.streaming.lastError = error.localizedDescription
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(newName.isEmpty || newServer.isEmpty || newKey.isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-    }
-
-    private func editKeySheet(for destination: StreamingDestination) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Stream Key — \(destination.name)").font(.title3.bold())
-            Text(destination.serverURL)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            SecureField("New stream key (stored in Keychain)", text: $editingKey)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { editingDestination = nil }
-                Button("Save") {
-                    do {
-                        try manager.streaming.updateKey(editingKey, for: destination.id)
-                        manager.streaming.lastError = nil
-                        editingDestination = nil
-                    } catch {
-                        manager.streaming.lastError = error.localizedDescription
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(editingKey.isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-    }
-
     private var footer: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Stream Deck setup: add “Hotkey” actions ⌃⌥⌘1 (Slot A) and ⌃⌥⌘2 (Slot B) — they work globally, no plugin needed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("OBS: add “\(manager.outputName)” as an NDI source (or select a virtual camera); switching happens upstream here.")
+            Text("Meld: select “DualCast Audio (Virtual)” under Audio Input Devices; OBS: add “\(manager.outputName)” as an NDI source (or select a virtual camera).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

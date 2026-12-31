@@ -5,7 +5,7 @@
 # DualCast
 
 Dual-display NDI screen capture for macOS — send two displays as separate NDI
-sources over your network. Works with any NDI-capable receiver (OBS,
+sources over your network. Works with any NDI-capable receiver (OBS, Meld,
 NDI Studio Monitor, etc.) with no extra software required.
 
 [**Download DualCast 0.4.0**](https://github.com/WOODSEE-DIGI/DualCast/releases/download/v0.4.0/DualCast-0.4.0.dmg) · [License](LICENSE) · [Source on GitHub](https://github.com/WOODSEE-DIGI/DualCast)
@@ -16,8 +16,8 @@ NDI Studio Monitor, etc.) with no extra software required.
 
 ```
 ┌──────────────┐   2× NDI 1440p30   ┌───────────────────┐
-│   DualCast   │ ─────────────────► │  OBS / NDI Studio │
-│ (coding Mac) │  Studio Display +  │  Monitor / etc.   │
+│   DualCast   │ ─────────────────► │  OBS / Meld / NDI │
+│ (coding Mac) │  Studio Display +  │  Studio Monitor   │
 │              │       BenQ         │                   │
 └──────────────┘                    └───────────────────┘
 ```
@@ -31,35 +31,54 @@ NDI Studio Monitor, etc.) with no extra software required.
 - Auto-start on login with automatic retry and reconnect
 - libndi is bundled — no NDI runtime install required
 
-## Optional: DualCast Switcher
+## DualCast Switcher
 
-The repo also includes **DualCast Switcher** — a lightweight companion app
-for streaming Macs that receives both NDI sources and re-broadcasts the
-selected one as a single output. This is **not required** if your receiver
-(OBS, NDI Studio Monitor, etc.) can subscribe to multiple NDI sources directly.
+The repo also includes **DualCast Switcher**, a companion app for a streaming
+Mac. It receives both NDI sources, lets you switch between them with global
+hotkeys, and exposes the active slot to Meld / OBS through:
 
-The Switcher adds Stream Deck hotkey switching (⌃⌥⌘1 / ⌃⌥⌘2 / ⌃⌥⌘3)
-and is useful when your streaming software can only see one NDI source at a
-time.
+- **One NDI output** (`DualCast Active Display`) — re-broadcasts the active slot
+- **Two virtual cameras** (`DualCast Display 1` / `DualCast Display 2`) — a
+  CoreMediaIO camera system extension giving Meld and OBS each slot as an
+  independent webcam, even when only one slot is on programme
+- **One virtual audio input device** (`DualCast Audio (Virtual)`) — an
+  input-only CoreAudio HAL driver carrying the active slot's NDI audio as
+  ordinary 48 kHz stereo PCM
 
-<p align="center">
-  <img src="images/switcher-on-air.png" alt="DualCast Switcher with ON AIR badge" width="600">
-</p>
+Switcher **never plays audio to the speakers** and never changes your system
+volume or mute. Its only audio output is the virtual input device, so all level,
+mute, and monitoring control lives in the receiving app (Meld's Audio Mixer,
+OBS, etc.).
 
 ```
-┌──────────────┐   2× NDI 1440p30   ┌───────────────────┐   1× NDI   ┌───────────┐
-│   DualCast   │ ─────────────────► │ DualCast Switcher │ ─────────► │   OBS /   │
-│ (coding Mac) │  Studio Display +  │  (streaming Mac)  │  selected  │ any NDI   │
-│              │       BenQ         │   ⌃⌥⌘1 / ⌃⌥⌘2     │   source   │ input     │
-└──────────────┘                    └───────────────────┘            └───────────┘
+┌──────────────┐  2× NDI   ┌───────────────────┐   DualCast Display 1/2  ┌─────────────┐
+│   DualCast   │ ────────► │ DualCast Switcher │ ───── (virtual cameras) ►│             │
+│ (coding Mac) │           │  (streaming Mac)  │   DualCast Audio        │ Meld / OBS  │
+│              │           │   ⌃⌥⌘1 / ⌃⌥⌘2     │ ───── (virtual input)   ►│             │
+└──────────────┘           └───────────────────┘   DualCast Active Display│             │
+                                                   (NDI output)          └─────────────┘
 ```
+
+### Switcher features
+
+- Global hotkeys: ⌃⌥⌘1 (Slot A), ⌃⌥⌘2 (Slot B), ⌃⌥⌘3 (toggle) — usable
+  directly from Stream Deck "Hotkey" actions, no plugin needed
+- Active-slot and source assignments persist across restarts, with automatic
+  reconnect when an NDI source disappears and returns
+- Virtual camera activation state is read from the actual OS devices and shown
+  live in the UI ("Cameras Active" / "Activate Cameras")
+- Syphon output of the active programme feed for Syphon-compatible apps
 
 ## Requirements
 
 - macOS 14.0 or later, Apple Silicon or Intel
 - Both Macs on the same (preferably gigabit, wired) network
 - Screen Recording permission on the Mac running DualCast
-- Any NDI-capable receiver: OBS + obs-ndi/DistroAV,
+- For the virtual audio input device on the receiving Mac: **Microphone**
+  permission granted to Meld/OBS, and AMFI/SIP enabled so macOS can show the
+  permission prompt (booting with `amfi_get_out_of_my_way=1` suppresses all
+  new TCC prompts and denies microphone access to every app)
+- Any NDI-capable receiver: Meld Studio, OBS + obs-ndi/DistroAV,
   NDI Studio Monitor, …
 
 ## Setup
@@ -67,19 +86,29 @@ time.
 1. **Coding Mac:** launch DualCast, grant screen recording when prompted,
    press **Start All**. Each display appears on the network as
    `YOURMAC (DualCast <Display Name>)`.
-2. **Streaming software:** add each DualCast source directly as an NDI input.
-   No extra software needed — OBS and NDI Studio Monitor both support
-   multiple NDI sources natively.
+2. **Streaming software:** add each DualCast source directly as an NDI input,
+   or use DualCast Switcher below.
 
-### With DualCast Switcher (optional)
-
-If you need Stream Deck switching between the two displays:
+### With DualCast Switcher
 
 1. **Streaming Mac:** launch DualCast Switcher, assign Slot A/B to the two
    sources, press **Start** (auto-starts on later launches).
-2. **Streaming software:** add `STREAMINGMAC (DualCast Active Display)` as
-   your camera/NDI source — once. Switching happens upstream in the Switcher.
-3. **Stream Deck:** add the built-in **System → Hotkey** action
+2. **Virtual cameras:** click **Activate Cameras** once if the UI shows it —
+   the button reads **Cameras Active** whenever `DualCast Display 1` and
+   `DualCast Display 2` are already enabled by the OS. In Meld/OBS, add those
+   cameras as camera sources.
+3. **Virtual audio input (one-time install):**
+   ```sh
+   sudo ./Scripts/install-audio-driver.sh
+   ```
+   This builds and installs the input-only `DualCastAudioDriver.driver` and
+   restarts `coreaudiod`. Allow **Microphone** access when Meld/OBS asks.
+   In **Meld → Audio Mixer → + → Input Devices**, choose
+   **DualCast Audio (Virtual)**; use Meld's fader, MUTE, and CUE to control it.
+4. **NDI output (optional):** add `STREAMINGMAC (DualCast Active Display)` as
+   an NDI source in OBS or another NDI receiver — once. Switching happens
+   upstream in the Switcher.
+5. **Stream Deck:** add the built-in **System → Hotkey** action
    with ⌃⌥⌘1 and ⌃⌥⌘2 on two keys. No plugin needed.
 
 ## Building from source
@@ -90,10 +119,11 @@ xcodegen generate
 xcodebuild -scheme DualCast -configuration Release build
 ```
 
-To also build the Switcher:
+To also build the Switcher and the virtual audio driver:
 
 ```sh
 xcodebuild -scheme DualCastSwitcher -configuration Release build
+xcodebuild -scheme DualCastAudioDriver -configuration Release build
 ```
 
 ## License

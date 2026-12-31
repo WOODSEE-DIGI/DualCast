@@ -20,7 +20,7 @@ final class SwitcherManager {
         static let slotA = "switcher.slotA"
         static let slotB = "switcher.slotB"
         static let outputName = "switcher.outputName"
-        static let appAudio = "switcher.appAudio"
+        static let activeSlot = "switcher.activeSlot"
     }
 
     var slotSourceNames: [String] {
@@ -47,7 +47,7 @@ final class SwitcherManager {
 
     private(set) var discoveredSources: [NDISourceInfo] = []
     private(set) var isRunning = false
-    private(set) var activeSlot = 0
+    private(set) var activeSlot: Int
     private(set) var previews: [Int: CGImage] = [:]
     private(set) var slotStats: [Int: RelayEngine.SlotStats] = [:]
     private(set) var slotStatuses: [Int: NDIReceiver.Status] = [:]
@@ -61,31 +61,19 @@ final class SwitcherManager {
     private(set) var syphonHasClients = 0
     var errorMessage: String?
 
-    /// Multi-destination RTMP streaming fed from the active programme slot.
-    let streaming = StreamingManager()
-
     /// Shared so the app delegate's menu-bar status item can observe the same
     /// state the SwiftUI UI renders.
     static let shared = SwitcherManager()
-
-    /// True only while at least one RTMP destination is actually publishing.
-    /// NDI relay/tally state must not report "on air" on its own.
-    var isOnAir: Bool {
-        streaming.destinations.contains { $0.isLive }
-    }
-
-    /// Names of the destinations currently publishing, for the menu-bar tooltip.
-    var onAirDestinationNames: [String] {
-        streaming.destinations.filter(\.isLive).map(\.name)
-    }
 
     // MARK: - Internals
 
     private let finder = NDIFinder()
     private let hotkeys = GlobalHotKey()
     private let cameraBridge = CameraVideoBridge()
-    // Feature removed (see appAudioEnabled): never constructed, so
-    // AVFoundation/AudioToolbox never enter the process.
+    /// Pushes the active NDI PCM into the DualCast Audio HAL input driver so
+    /// Meld's "DualCast Audio (Virtual)" input device carries live audio.
+    /// Switcher never renders audio to the system output / speakers.
+    private nonisolated(unsafe) let driverFeed: DualCastAudioFeed
 
     /// Crash-bisect switches. The app is sandboxed, so `defaults write` from
     /// Terminal lands in the wrong plist — read env vars instead (launch the
@@ -101,28 +89,13 @@ final class SwitcherManager {
     private let debugBridgeDisabled =
         debugFlag(key: "debug.bridgeDisabled", env: "DUALCAST_BRIDGE_OFF")
 
-    /// REMOVED FEATURE (2026-12-30): the in-app AVAudioEngine "App Audio
-    /// Source". Its AudioToolbox threads were present in every crash of the
-    /// Switcher this session, and the pre-session app (no audio engine) never
-    /// crashed. Meld/OBS gets audio via the "DualCast Audio" HAL driver
-    /// device instead (the ring buffer + handleActiveAudioFrame path below,
-    /// which uses no AVFoundation). This property now reports false always.
-    var appAudioEnabled: Bool {
-        get { false }
-        set {
-            if newValue {
-                errorMessage = "App Audio was removed — it caused the crashes. Use the “DualCast Audio” device under Virtual Audio instead."
-            }
-        }
-    }
     private var engine: RelayEngine?
     private var finderStarted = false
-    // Shared between the main thread (open/close/start) and the NDI audio
-    // capture thread (handleActiveAudioFrame). The capture thread resizing
-    // the Swift array while main touched the same storage was a heap
-    // data race that crashed the main thread later in SwiftUI hit-testing.
+    // Shared between the main thread and the NDI audio capture thread
+    // (handleActiveAudioFrame). The capture thread resizing the Swift array
+    // while main touched the same storage was a heap data race that crashed
+    // the main thread later in SwiftUI hit-testing.
     private let audioStateLock = NSLock()
-    nonisolated(unsafe) private var audioRingBuffer: UnsafeMutablePointer<DualCastAudioRingBuffer>?
     nonisolated(unsafe) private var audioConvertBuffer: [Float] = []
     private var statusPollTask: Task<Void, Never>?
     private var reconnectTasks: [Int: Task<Void, Never>] = [:]
@@ -135,14 +108,15 @@ final class SwitcherManager {
     static let toggleHotkeyLabel = "⌃⌥⌘3"
 
     init() {
+        driverFeed = DualCastAudioFeed()
         let defaults = UserDefaults.standard
         slotSourceNames = [
             defaults.string(forKey: DefaultsKey.slotA) ?? "",
             defaults.string(forKey: DefaultsKey.slotB) ?? ""
         ]
+        let savedSlot = defaults.integer(forKey: DefaultsKey.activeSlot)
+        activeSlot = (0..<RelayEngine.slotCount).contains(savedSlot) ? savedSlot : 0
         outputName = defaults.string(forKey: DefaultsKey.outputName) ?? "DualCast Active Display"
-        // appAudio feature removed — nothing to restore; ring buffer serves
-        // the DualCast Audio HAL driver only.
         syncCameraExtensionAssignments()
         registerHotkeys()
     }
@@ -210,13 +184,16 @@ final class SwitcherManager {
 
         do {
             try engine.start(outputName: outputName, slots: slots)
-            // Slot A is the default programme slot; if only Slot B resolved,
-            // make B the active feed so frames actually reach NDI and RTMP.
+            // Restore the last selected programme slot; fall back to whichever
+            // slot resolved if that one is unavailable.
+            if slots[activeSlot] != nil {
+                engine.setActiveSlot(activeSlot)
+            }
             if slots[0] == nil, slots[1] != nil {
                 engine.setActiveSlot(1)
             }
             self.engine = engine
-            openAudioRingBuffer()
+            _ = driverFeed.start()
             if !debugBridgeDisabled { cameraBridge.start() }
             isRunning = true
             autoStartWanted = false
@@ -239,7 +216,7 @@ final class SwitcherManager {
         }
         engine = nil
         cameraBridge.stop()
-        closeAudioRingBuffer()
+        driverFeed.stop()
         isRunning = false
         outputReceivers = 0
         outputOnProgram = false
@@ -285,6 +262,7 @@ final class SwitcherManager {
     private func wireEngineCallbacks(_ engine: RelayEngine) {
         engine.onActiveSlotChanged = { [weak self] slot in
             self?.activeSlot = slot
+            UserDefaults.standard.set(slot, forKey: DefaultsKey.activeSlot)
         }
         engine.onPreview = { [weak self] slot, image in
             self?.previews[slot] = image
@@ -296,12 +274,7 @@ final class SwitcherManager {
             self?.handleReceiverStatus(slot: slot, status: status)
         }
         engine.onActiveAudioFrame = { [weak self] frame in
-            guard let self else { return }
-            self.handleActiveAudioFrame(frame)
-            self.streaming.publish(audio: frame)
-        }
-        engine.onActiveVideoFrame = { [weak self] frame in
-            self?.streaming.publish(video: frame)
+            self?.handleActiveAudioFrame(frame)
         }
         // Both slots feed the camera extension rings so Meld gets an
         // independent webcam per slot, not just the programme output.
@@ -319,40 +292,17 @@ final class SwitcherManager {
 
     // MARK: - Virtual audio driver ring buffer
 
-    private func openAudioRingBuffer() {
-        audioStateLock.withLock {
-            guard audioRingBuffer == nil else { return }
-            audioRingBuffer = DualCastAudioRingBufferOpen(true)
-            if audioRingBuffer == nil {
-                NSLog("[Switcher] Failed to open audio ring buffer")
-            } else {
-                NSLog("[Switcher] Audio ring buffer opened")
-            }
-        }
-    }
-
-    private func closeAudioRingBuffer() {
-        audioStateLock.withLock {
-            guard let buffer = audioRingBuffer else { return }
-            DualCastAudioRingBufferClose(buffer, true)
-            audioRingBuffer = nil
-            audioConvertBuffer.removeAll()
-            NSLog("[Switcher] audio ring buffer closed")
-        }
-    }
-
     /// Runs on the NDI audio capture thread (RelayEngine.forwardAudio). Every
     /// field it touches is @MainActor-owned, so the whole body executes under
     /// `audioStateLock` and is marked nonisolated to say so honestly.
     nonisolated private func handleActiveAudioFrame(_ frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
         audioStateLock.withLock {
-            guard let ringBuffer = audioRingBuffer else { return }
 
-            // 'FLTP' FourCC used by NDI for planar 32-bit float audio.
+            // 'FLTp' FourCC used by NDI for planar 32-bit float audio.
             let fourCC_FLTP = UInt32(Character("F").asciiValue!) |
                               (UInt32(Character("L").asciiValue!) << 8) |
                               (UInt32(Character("T").asciiValue!) << 16) |
-                              (UInt32(Character("P").asciiValue!) << 24)
+                              (UInt32(Character("p").asciiValue!) << 24)
 
             let sampleRate = Int(frame.pointee.sample_rate)
             let channels = Int(frame.pointee.no_channels)
@@ -385,7 +335,7 @@ final class SwitcherManager {
 
             audioConvertBuffer.withUnsafeBufferPointer { buffer in
                 guard let baseAddress = buffer.baseAddress else { return }
-                _ = DualCastAudioRingBufferWrite(ringBuffer, baseAddress, UInt32(samples))
+                self.driverFeed.enqueue(baseAddress, frames: samples)
             }
         }
     }
@@ -412,6 +362,11 @@ final class SwitcherManager {
         // Skip if the slot is already healthy.
         if case .receiving = slotStatuses[slot] { return }
         engine.attach(slot: slot, source: match)
+        // A slot restored from UserDefaults may not have been discovered when
+        // start() ran; apply the restored programme selection once it attaches.
+        if activeSlot == slot, engine.currentActiveSlot != slot {
+            engine.setActiveSlot(slot)
+        }
     }
 
     // MARK: - Discovery

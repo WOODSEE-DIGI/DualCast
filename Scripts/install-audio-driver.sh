@@ -11,7 +11,7 @@ set -e
 
 SCRIPT_DIR="${0:A:h}"
 PROJECT_ROOT="${SCRIPT_DIR:h}"
-DERIVED_DATA="${PROJECT_ROOT}/build-driver"
+DERIVED_DATA="$(mktemp -d "${TMPDIR:-/tmp}/dualcast-driver.XXXXXX")"
 BUILT_DRIVER="${DERIVED_DATA}/Build/Products/Debug/DualCastAudioDriver.driver"
 HAL_DIR="/Library/Audio/Plug-Ins/HAL"
 
@@ -25,7 +25,10 @@ cd "$PROJECT_ROOT"
 # CODE_SIGNING_ALLOWED=NO: under sudo the login keychain isn't reachable, so
 # the normal "Apple Development" signing fails. Build unsigned and ad-hoc sign
 # below (fine for a locally installed HAL plugin, esp. with developer mode on).
-xcodebuild -scheme DualCastAudioDriver -configuration Debug -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates CODE_SIGNING_ALLOWED=NO build >/tmp/dualcast-audio-driver-build.log 2>&1
+# coreaudiod runs as arm64e; build the HAL plug-in for that ABI.
+xcodebuild -scheme DualCastAudioDriver -configuration Debug \
+    -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates \
+    ARCHS=arm64e CODE_SIGNING_ALLOWED=NO build >/tmp/dualcast-audio-driver-build.log 2>&1
 
 if [[ ! -d "$BUILT_DRIVER" ]]; then
     echo "Driver not found at $BUILT_DRIVER"
@@ -34,8 +37,7 @@ if [[ ! -d "$BUILT_DRIVER" ]]; then
 fi
 
 echo "Installing DualCastAudioDriver.driver to $HAL_DIR..."
-rm -rf "$HAL_DIR/DualCastAudioDriver.driver"
-cp -R "$BUILT_DRIVER" "$HAL_DIR/"
+ditto "$BUILT_DRIVER" "$HAL_DIR/DualCastAudioDriver.driver"
 chown -R root:wheel "$HAL_DIR/DualCastAudioDriver.driver"
 chmod -R 755 "$HAL_DIR/DualCastAudioDriver.driver"
 codesign --force --sign - --options runtime \
@@ -43,6 +45,6 @@ codesign --force --sign - --options runtime \
     || codesign --force --sign - "$HAL_DIR/DualCastAudioDriver.driver"
 
 echo "Restarting coreaudiod..."
-killall coreaudiod 2>/dev/null || true
+launchctl kickstart -k system/com.apple.audio.coreaudiod
 
-echo "Done. DualCast Audio should appear in System Settings > Sound and in OBS."
+echo "Done. DualCast Audio should appear in System Settings > Sound and in Meld/OBS."
