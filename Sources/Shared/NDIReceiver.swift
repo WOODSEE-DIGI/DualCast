@@ -115,16 +115,21 @@ final class NDIReceiver: @unchecked Sendable {
         var consecutiveErrors = 0
 
         while isRunning() {
-            let frameType = NDIlib_recv_capture_v3(instance, video, audio, nil, 500)
+            // Drain audio explicitly with a non-blocking audio-only capture.
+            // Passing both video + audio buffers to a single capture call lets
+            // a continuous 29 fps video queue starve audio (observed audio=0
+            // frames/5s on both sources with a live sender audio meter).
+            if NDIlib_recv_capture_v3(instance, nil, audio, nil, 0) == NDIlib_frame_type_audio {
+                consecutiveErrors = 0
+                onAudioFrame?(UnsafePointer(audio))
+                NDIlib_recv_free_audio_v3(instance, audio)
+            }
 
+            let frameType = NDIlib_recv_capture_v3(instance, video, nil, nil, 10)
             if frameType == NDIlib_frame_type_video {
                 consecutiveErrors = 0
                 onVideoFrame?(UnsafePointer(video))
                 NDIlib_recv_free_video_v2(instance, video)
-            } else if frameType == NDIlib_frame_type_audio {
-                consecutiveErrors = 0
-                onAudioFrame?(UnsafePointer(audio))
-                NDIlib_recv_free_audio_v3(instance, audio)
             } else if frameType == NDIlib_frame_type_none {
                 // Timeout with no frame — normal for low-frame-rate sources.
                 consecutiveErrors = 0
@@ -135,7 +140,7 @@ final class NDIReceiver: @unchecked Sendable {
                     break
                 }
             }
-            // status_change / metadata / audio: nothing to do.
+            // status_change / metadata: nothing to do.
         }
 
         NDIlib_recv_destroy(instance)

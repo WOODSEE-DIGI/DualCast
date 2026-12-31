@@ -122,7 +122,6 @@ final class SwitcherManager {
     // the Swift array while main touched the same storage was a heap
     // data race that crashed the main thread later in SwiftUI hit-testing.
     private let audioStateLock = NSLock()
-    @ObservationIgnored nonisolated(unsafe) private var diagAudioCount = 0  // diagnostic only, races harmless
     nonisolated(unsafe) private var audioRingBuffer: UnsafeMutablePointer<DualCastAudioRingBuffer>?
     nonisolated(unsafe) private var audioConvertBuffer: [Float] = []
     private var statusPollTask: Task<Void, Never>?
@@ -346,19 +345,6 @@ final class SwitcherManager {
     /// field it touches is @MainActor-owned, so the whole body executes under
     /// `audioStateLock` and is marked nonisolated to say so honestly.
     nonisolated private func handleActiveAudioFrame(_ frame: UnsafePointer<NDIlib_audio_frame_v3_t>) {
-        // TEMP DIAGNOSTIC (one line per 150 calls ≈ every 5 s of audio):
-        // proves whether NDI audio arrives and in what format.
-        if diagAudioCount % 150 == 0 {
-            diagAudioCount += 1
-            let f = frame.pointee
-            NSLog("[Switcher][AUDIODIAG] rate=%d ch=%d samples=%d fourCC=%.4s ring=%d",
-                  f.sample_rate, f.no_channels, f.no_samples,
-                  withUnsafeBytes(of: f.FourCC) { $0.baseAddress!.assumingMemoryBound(to: CChar.self) },
-                  audioStateLock.withLock { audioRingBuffer != nil } ? 1 : 0)
-        } else {
-            diagAudioCount += 1
-        }
-
         audioStateLock.withLock {
             guard let ringBuffer = audioRingBuffer else { return }
 

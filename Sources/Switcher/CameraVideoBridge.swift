@@ -131,10 +131,19 @@ final class CameraVideoBridge: @unchecked Sendable {
                     vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageNoFlags))
                 }
 
-                // Force opaque alpha.
-                let wordCount = dstStride / 4 * dstH
-                let words = payload.bindMemory(to: UInt32.self, capacity: wordCount)
-                for i in 0..<wordCount { words[i] |= 0xFF00_0000 }
+                // Force opaque alpha with Accelerate (SIMD): the old Swift
+                // loop over 921,600 UInt32 words took ~92 ms per frame in a
+                // debug build, holding stateLock and capping the whole relay
+                // at 10.6 fps even though NDI delivered 29 fps.
+                var opaque = UInt32(0xFF00_0000)
+                withUnsafeMutableBytes(of: &opaque) { px in
+                    var newSrc = vImage_Buffer(data: px.baseAddress!,
+                                               height: 1, width: 1, rowBytes: 4)
+                    var dst = vImage_Buffer(data: payload, height: vImagePixelCount(dstH),
+                                            width: vImagePixelCount(dstW), rowBytes: dstStride)
+                    _ = vImageSelectChannels_ARGB8888(&newSrc, &dst, &dst, 0x8,
+                                                      vImage_Flags(kvImageDoNotTile))
+                }
 
                 // Header, native little-endian — byte-identical to
                 // DualCastFrameLink.encodeHeader.
@@ -149,6 +158,7 @@ final class CameraVideoBridge: @unchecked Sendable {
                 header[8] = UInt32(dstStride)
             }
         }
+
 
         // MARK: pump thread — accept + send; never allocates.
 
