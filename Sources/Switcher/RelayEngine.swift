@@ -71,7 +71,7 @@ final class RelayEngine: @unchecked Sendable {
     private let previewContext = CIContext()
 
     private static let statsWindow: TimeInterval = 1.0
-    private static let previewInterval: TimeInterval = 0.5
+    private static let previewInterval: TimeInterval = 1.0 / 15.0
     private static let previewWidth: CGFloat = 384
 
     // MARK: - Lifecycle

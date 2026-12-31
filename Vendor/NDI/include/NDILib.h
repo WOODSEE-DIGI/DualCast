@@ -234,7 +234,7 @@ bool NDIlib_recv_set_bandwidth(NDIlib_recv_instance_t p_instance,
 // MARK: - Audio
 
 /// FourCC for planar 32-bit float audio (one pointer per channel).
-#define NDILIB_FOURCC_AUDIO_FLTP NDILIB_FOURCC('F', 'L', 'T', 'P')
+#define NDILIB_FOURCC_AUDIO_FLTP NDILIB_FOURCC('F', 'L', 'T', 'p')
 
 /// Submit an audio frame. NDI documents that audio and video may be sent
 /// from separate threads without additional synchronisation.
