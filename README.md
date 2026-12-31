@@ -11,7 +11,7 @@ NDI Studio Monitor, etc.) with no extra software required.
 [**Download DualCast 0.4.0**](https://github.com/WOODSEE-DIGI/DualCast/releases/download/v0.4.0/DualCast-0.4.0.dmg) · [License](LICENSE) · [Source on GitHub](https://github.com/WOODSEE-DIGI/DualCast)
 
 <p align="center">
-  <img src="images/dualcast-streaming.png" alt="DualCast capturing two displays with live stats" width="720">
+  <img src="images/dualcast-displays.png" alt="DualCast sending two displays as NDI sources with live stats" width="720">
 </p>
 
 ```
@@ -29,7 +29,12 @@ NDI Studio Monitor, etc.) with no extra software required.
 - Content-adaptive frame delivery: static screens use near-zero bandwidth
 - Live previews, per-source fps/receiver stats, and LIVE/PREVIEW tally badges
 - Auto-start on login with automatic retry and reconnect
+- Cameras can also be sent as NDI sources alongside displays
 - libndi is bundled — no NDI runtime install required
+
+<p align="center">
+  <img src="images/dualcast-cameras.png" alt="DualCast Displays and Cameras lists with NDI names" width="480">
+</p>
 
 ## DualCast Switcher
 
@@ -49,6 +54,10 @@ Switcher **never plays audio to the speakers** and never changes your system
 volume or mute. Its only audio output is the virtual input device, so all level,
 mute, and monitoring control lives in the receiving app (Meld's Audio Mixer,
 OBS, etc.).
+
+<p align="center">
+  <img src="images/dualcast-switcher.png" alt="DualCast Switcher with two slots, cameras active, and virtual audio" width="720">
+</p>
 
 ```
 ┌──────────────┐  2× NDI   ┌───────────────────┐   DualCast Display 1/2  ┌─────────────┐
@@ -110,6 +119,10 @@ OBS, etc.).
    upstream in the Switcher.
 5. **Stream Deck:** add the built-in **System → Hotkey** action
    with ⌃⌥⌘1 and ⌃⌥⌘2 on two keys. No plugin needed.
+
+<p align="center">
+  <img src="images/dualcast-in-meld.png" alt="DualCast virtual cameras and audio as sources in Meld Studio" width="960">
+</p>
 
 ## Building from source
 
