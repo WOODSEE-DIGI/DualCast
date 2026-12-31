@@ -18,9 +18,9 @@ final class DualCastAudioFeed {
     // CoreAudio C four-character literals are big-endian ('DCfd' = 0x44436664),
     // unlike NDI's little-endian NDILIB_FOURCC packing.
     private static let feedSelector: AudioObjectPropertySelector = 0x44436664
-    private static let chunkFrames = 512
     /// Driver needs >= 3904 interleaved floats (~40 ms) of lead to avoid
     /// ReadInput underruns; keep ~64 ms buffered to absorb NDI frame jitter.
+    private static let chunkFrames = 512
     private static let targetBacklogFloats = 6144
     private static let maxBacklogFloats = 16384
     private static let capacityFrames = 48000 // 1 second
@@ -101,7 +101,6 @@ final class DualCastAudioFeed {
             lock.lock()
             let capacity = ring.count
             var available = (writeIndex - readIndex + capacity) % capacity
-            // Bound latency when NDI bursts arrive faster than real time.
             if available > Self.maxBacklogFloats {
                 readIndex = (readIndex + available - Self.targetBacklogFloats) % capacity
                 available = Self.targetBacklogFloats
