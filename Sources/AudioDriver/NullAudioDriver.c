@@ -141,7 +141,7 @@ static AudioServerPlugInHostRef				gPlugIn_Host					= NULL;
 #define kDualCastRingCapacity	32768u		// 16384 stereo frames, power of two
 #define kDualCastRingMask	(kDualCastRingCapacity - 1u)
 #define kDualCastTargetSamples	2880u		// 30 ms at 48 kHz stereo
-#define kDualCastExcessSamples	3840u		// 40 ms catch-up threshold
+#define kDualCastExcessSamples	8192u		// 85 ms catch-up threshold
 static Float32							gRing[kDualCastRingCapacity] = {0};
 static _Atomic UInt64				gRingWrite					= 0;
 static _Atomic UInt64				gRingRead					= 0;
@@ -4275,7 +4275,20 @@ static OSStatus	NullAudio_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
 		}
 		else if(waiting > (UInt64)kDualCastTargetSamples + count + kDualCastExcessSamples)
 		{
-			read = write - kDualCastTargetSamples - count;
+			UInt64 newRead = write - kDualCastTargetSamples - count;
+			if(newRead > read)
+			{
+				// Crossfade the first 64 samples of the kept segment from the
+				// last sample of the discarded tail so a rare resync is inaudible.
+				Float32 lastTail = gRing[(UInt32)((newRead - 1) & kDualCastRingMask)];
+				for(UInt32 i = 0; i < 64; ++i)
+				{
+					Float32 a = (Float32)i / 64.0f;
+					UInt32 idx = (UInt32)((newRead + i) & kDualCastRingMask);
+					gRing[idx] = lastTail * (1.0f - a) + gRing[idx] * a;
+				}
+			}
+			read = newRead;
 			waiting = (UInt64)kDualCastTargetSamples + count;
 		}
 		UInt32 available = waiting < count ? (UInt32)waiting : count;

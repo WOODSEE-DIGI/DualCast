@@ -521,8 +521,21 @@ private final class AudioFrameBuffer: @unchecked Sendable {
         let bufferedFrames = channels[0].count / frameSize
         if bufferedFrames > Self.maxBufferedFrames {
             let drop = (bufferedFrames - Self.maxBufferedFrames) * frameSize
+            let fade = 64
             for channel in 0..<channelCount {
-                channels[channel].removeFirst(min(drop, channels[channel].count))
+                let count = channels[channel].count
+                let toDrop = min(drop, count)
+                if toDrop > fade && count > toDrop + fade {
+                    // Crossfade from the last discarded sample into the first
+                    // kept samples so a rare backlog trim is inaudible.
+                    let lastTail = channels[channel][toDrop - 1]
+                    for i in 0..<fade {
+                        let a = Float(i) / Float(fade)
+                        channels[channel][toDrop + i] =
+                            lastTail * (1 - a) + channels[channel][toDrop + i] * a
+                    }
+                }
+                channels[channel].removeFirst(toDrop)
             }
         }
 

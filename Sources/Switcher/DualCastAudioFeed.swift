@@ -80,7 +80,7 @@ final class DualCastAudioFeed {
 
     private nonisolated func run() {
         defer { stopSemaphore.signal() }
-        guard let pluginID = resolvePluginObject() else {
+        guard var pluginID = resolvePluginObject() else {
             NSLog("[Switcher] DualCast Audio driver plug-in not found — cannot feed input device")
             return
         }
@@ -123,11 +123,22 @@ final class DualCastAudioFeed {
                                           chunkFloats * MemoryLayout<Float>.size)
                 if let cfData {
                     var dataRef: CFPropertyList = cfData
-                    _ = AudioObjectSetPropertyData(
+                    var status = AudioObjectSetPropertyData(
                         pluginID, &address, 0, nil,
                         UInt32(MemoryLayout<CFPropertyList>.size), &dataRef
                     )
-                    pushedCalls += 1
+                    if status != noErr {
+                        // coreaudiod restart recreates the plug-in object ID;
+                        // re-resolve and retry so the feed recovers automatically.
+                        if let fresh = resolvePluginObject() {
+                            pluginID = fresh
+                            status = AudioObjectSetPropertyData(
+                                pluginID, &address, 0, nil,
+                                UInt32(MemoryLayout<CFPropertyList>.size), &dataRef
+                            )
+                        }
+                    }
+                    if status == noErr { pushedCalls += 1 }
                 }
             }
 

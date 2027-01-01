@@ -45,6 +45,11 @@ codesign --force --sign - --options runtime \
     || codesign --force --sign - "$HAL_DIR/DualCastAudioDriver.driver"
 
 echo "Restarting coreaudiod..."
-launchctl kickstart -k system/com.apple.audio.coreaudiod
+# With SIP enabled, launchctl kickstart -k on the system service is denied;
+# SIGTERM lets launchd restart coreaudiod cleanly either way.
+if ! launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null; then
+    PID="$(pgrep -x coreaudiod || true)"
+    if [[ -n "$PID" ]]; then kill -TERM $PID; fi
+fi
 
 echo "Done. DualCast Audio should appear in System Settings > Sound and in Meld/OBS."
