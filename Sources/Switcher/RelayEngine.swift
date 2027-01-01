@@ -65,9 +65,8 @@ final class RelayEngine: @unchecked Sendable {
     private var windowStart: [Int: Date] = [:]
     private var totalFrames: [Int: UInt64] = [:]
     private var lastPreviewDate: [Int: Date] = [:]
-    /// Last time each slot received audio/video frames (for the UI indicators).
+    /// Last time each slot received an audio frame (for the UI indicator).
     private var lastAudioDate: [Int: Date] = [:]
-    private var lastVideoDate: [Int: Date] = [:]
     private let statsLock = NSLock()
     private let previewContext = CIContext()
 
@@ -133,7 +132,6 @@ final class RelayEngine: @unchecked Sendable {
             stateLock.withLock { receivers[slot] = nil }
         }
         statsLock.withLock {
-            lastVideoDate[slot] = nil
             lastAudioDate[slot] = nil
             framesInWindow[slot] = 0
             windowStart[slot] = Date()
@@ -230,20 +228,17 @@ final class RelayEngine: @unchecked Sendable {
         }
     }
 
-    /// True when a slot has received video within the last 4 seconds. A source
-    /// can stay connected in NDI while sending zero frames — a silent stall,
-    /// not a healthy feed. The 4 s window tolerates low-frame-rate sources.
-    func videoAlive(for slot: Int) -> Bool {
-        statsLock.withLock {
-            guard let last = lastVideoDate[slot] else { return false }
-            return Date().timeIntervalSince(last) < 4
-        }
+    /// True when the slot's NDI sender is still connected. Static content
+    /// legitimately sends zero video frames under content-adaptive delivery;
+    /// connection count distinguishes that from a source that has gone away.
+    func sourceConnected(for slot: Int) -> Bool {
+        guard let receiver = currentReceivers()[slot] else { return false }
+        return receiver.connectionCount > 0
     }
 
     // MARK: - Frame forwarding (capture threads)
 
     private func forward(_ frame: UnsafePointer<NDIlib_video_frame_v2_t>, from slot: Int) {
-        statsLock.withLock { lastVideoDate[slot] = Date() }
         updateStats(for: slot)
         maybeRenderPreview(frame, for: slot)
 

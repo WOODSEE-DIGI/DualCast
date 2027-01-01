@@ -307,7 +307,7 @@ private struct SlotCardView: View {
     private var statusDot: some View {
         let color: Color = {
             guard manager.isRunning else { return .gray.opacity(0.4) }
-            if case .receiving = manager.slotStatuses[slot], manager.slotVideoAlive[slot] == false {
+            if case .receiving = manager.slotStatuses[slot], manager.slotSourceConnected[slot] == false {
                 return .red
             }
             switch manager.slotStatuses[slot] {
@@ -325,8 +325,8 @@ private struct SlotCardView: View {
         let stats = manager.slotStats[slot]
         switch manager.slotStatuses[slot] {
         case .receiving:
-            if manager.slotVideoAlive[slot] == false {
-                return "No video from source · retrying connection"
+            if manager.slotSourceConnected[slot] == false {
+                return "Source disconnected · retrying connection"
             }
             let fps = stats?.framesPerSecond ?? 0
             let frames = stats?.framesReceived ?? 0

@@ -33,6 +33,12 @@ final class NDIReceiver: @unchecked Sendable {
     private(set) var source: NDISourceInfo?
     private var shouldRun = false
     private let lock = NSLock()
+    private let connLock = NSLock()
+    private var _connectionCount: Int32 = 0
+    /// Number of NDI senders currently connected to this receiver. A source
+    /// with static content sends no video frames but stays connected — use this
+    /// (not frame arrival) to distinguish a frozen screen from a dead feed.
+    var connectionCount: Int32 { connLock.withLock { _connectionCount } }
     private var thread: Thread?
 
     /// Starts (or restarts) reception of the given source.
@@ -140,6 +146,8 @@ final class NDIReceiver: @unchecked Sendable {
                     break
                 }
             }
+            let count = NDIlib_recv_get_no_connections(instance, 0)
+            connLock.withLock { _connectionCount = count }
             // status_change / metadata: nothing to do.
         }
 

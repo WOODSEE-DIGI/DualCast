@@ -135,7 +135,7 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
 
     private func pumpLoop() {
         let tick = 1.0 / Double(fps)
-        var lastFrameAt = Date.distantPast
+        let startedAt = Date()
         var lastConnectAttempt = Date.distantPast
 
         while streaming {
@@ -146,15 +146,15 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
                 openConnection()
             }
 
-            var got = false
             if let frame = takeFrame() {
+                // Re-emit the most recent frame indefinitely when the source
+                // stops sending new ones (paused video / static screen under
+                // content-adaptive delivery) so the consumer sees a clean
+                // frozen picture instead of flickering "NO FEED".
                 emit(frame: frame)
-                lastFrameAt = Date()
-                got = true
-            }
-            if !got, Date().timeIntervalSince(lastFrameAt) > 1.0 {
-                // No frames from the host: keep capture clients alive with an
-                // explicit "NO FEED" placeholder rather than a blank grey box.
+            } else if Date().timeIntervalSince(startedAt) > 5.0 {
+                // Never received any frame from the host: show an explicit
+                // "NO FEED" placeholder rather than a blank grey box.
                 emit(frame: noFeedFrame)
             }
             Thread.sleep(forTimeInterval: tick)
@@ -164,12 +164,12 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
         dropCurrentConnection()
     }
 
+    /// Returns the newest frame WITHOUT consuming it, so a static source can
+    /// be held as a frozen picture until the next frame arrives.
     private func takeFrame() -> Data? {
         frameLock.lock()
         defer { frameLock.unlock() }
-        let f = newestFrame
-        newestFrame = nil
-        return f
+        return newestFrame
     }
 
     private func openConnection() {
@@ -219,7 +219,12 @@ final class VirtualCameraStreamSource: NSObject, @unchecked Sendable, CMIOExtens
 
     private func drop(_ conn: NWConnection) {
         connLock.lock()
-        if connection === conn { connection = nil }
+        if connection === conn {
+            connection = nil
+            frameLock.lock()
+            newestFrame = nil
+            frameLock.unlock()
+        }
         connLock.unlock()
         conn.cancel()
     }

@@ -94,8 +94,8 @@ targets:
         CFBundleName: DualCast Virtual Camera
         CFBundleDisplayName: DualCast Virtual Camera
         CFBundlePackageType: XPC!
-        CFBundleShortVersionString: "1.0.10"
-        CFBundleVersion: "12"
+        CFBundleShortVersionString: "1.0.11"
+        CFBundleVersion: "13"
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "woodsee"
         NSLocalNetworkUsageDescription: "DualCast Virtual Camera receives NDI sources from other devices on your local network."
