@@ -116,7 +116,7 @@ final class StreamManager {
     var hideDesktopItems: Bool = UserDefaults.standard.bool(forKey: "dualcast.hideDesktopItems") {
         didSet {
             UserDefaults.standard.set(hideDesktopItems, forKey: Self.hideDesktopItemsKey)
-            restartStreamingCaptures(includeCameras: false)
+            Task { await refresh() }
         }
     }
 
@@ -125,7 +125,7 @@ final class StreamManager {
     var hideSelf: Bool = UserDefaults.standard.object(forKey: "dualcast.hideSelf") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(hideSelf, forKey: Self.hideSelfKey)
-            restartStreamingCaptures(includeCameras: false)
+            Task { await refresh() }
         }
     }
 
@@ -237,6 +237,9 @@ final class StreamManager {
                 ] as? CGDirectDisplayID
                 audioDisplayID = mainID ?? displays.first?.id
             }
+            // SCWindow identities are per-snapshot; restart live display pipelines
+            // so exclusion lists use the fresh window references.
+            restartStreamingCaptures(includeCameras: false)
         } catch {
             globalError = "Failed to enumerate displays: \(error.localizedDescription)"
         }
