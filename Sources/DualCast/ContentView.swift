@@ -187,6 +187,17 @@ struct ContentView: View {
                 }
             }
 
+            HStack(spacing: 20) {
+                @Bindable var manager = manager
+                Toggle("Hide desktop items", isOn: $manager.hideDesktopItems)
+                    .help("Exclude Finder's desktop icon layer from captured displays; normal Finder windows stay visible.")
+                Toggle("Hide DualCast", isOn: $manager.hideSelf)
+                    .help("Exclude DualCast's own windows from captured displays.")
+                Spacer()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
             HStack {
                 Text("NDI \(manager.ndiVersion)")
                 Text("·")

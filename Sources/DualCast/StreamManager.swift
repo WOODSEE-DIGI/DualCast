@@ -109,10 +109,36 @@ final class StreamManager {
         }
     }
 
+    private static let hideDesktopItemsKey = "dualcast.hideDesktopItems"
+    private static let hideSelfKey = "dualcast.hideSelf"
+
+    /// Exclude Finder's desktop icon layer from captured displays.
+    var hideDesktopItems: Bool = UserDefaults.standard.bool(forKey: "dualcast.hideDesktopItems") {
+        didSet {
+            UserDefaults.standard.set(hideDesktopItems, forKey: Self.hideDesktopItemsKey)
+            restartStreamingCaptures(includeCameras: false)
+        }
+    }
+
+    /// Exclude DualCast's own windows from captured displays (default on to
+    /// avoid mirror feedback).
+    var hideSelf: Bool = UserDefaults.standard.object(forKey: "dualcast.hideSelf") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(hideSelf, forKey: Self.hideSelfKey)
+            restartStreamingCaptures(includeCameras: false)
+        }
+    }
+
     /// SCDisplay lookup for the current shareable content snapshot.
     private var scDisplays: [CGDirectDisplayID: SCDisplay] = [:]
     /// DualCast's own windows, excluded from capture to avoid mirror feedback.
     private var ownWindows: [SCWindow] = []
+    /// Finder's desktop icon window(s), excluded when `hideDesktopItems` is on.
+    private var desktopIconWindows: [SCWindow] = []
+    private var exclusionList: WindowExclusionList {
+        WindowExclusionList(windows: (hideSelf ? ownWindows : []) +
+                                     (hideDesktopItems ? desktopIconWindows : []))
+    }
     private var pipelines: [CGDirectDisplayID: DisplayCapture] = [:]
     private var cameraPipelines: [String: CameraCapture] = [:]
     private let cameraDiscovery = CameraDiscovery()
@@ -123,9 +149,9 @@ final class StreamManager {
     }
 
     /// Restarts live pipelines so a quality change takes effect immediately.
-    private func restartStreamingCaptures() {
+    private func restartStreamingCaptures(includeCameras: Bool = true) {
         let displayIDs = displays.filter { $0.isStreaming }.map { $0.id }
-        let cameraIDs = cameras.filter { $0.isStreaming }.map { $0.id }
+        let cameraIDs = includeCameras ? cameras.filter { $0.isStreaming }.map { $0.id } : []
         guard !displayIDs.isEmpty || !cameraIDs.isEmpty else { return }
         Task {
             for id in displayIDs {
@@ -172,6 +198,11 @@ final class StreamManager {
             )
             ownWindows = content.windows.filter {
                 $0.owningApplication?.bundleIdentifier == ownBundleID
+            }
+            let desktopIconLayer = Int(CGWindowLevelForKey(.desktopIconWindow))
+            desktopIconWindows = content.windows.filter {
+                $0.owningApplication?.bundleIdentifier == "com.apple.finder" &&
+                $0.windowLayer == desktopIconLayer
             }
             globalError = nil
 
@@ -294,7 +325,7 @@ final class StreamManager {
             )
             try await pipeline.start(
                 display: scDisplay,
-                excludingWindows: WindowExclusionList(windows: ownWindows),
+                excludingWindows: exclusionList,
                 configuration: configuration
             )
             displays[index].isStreaming = true
