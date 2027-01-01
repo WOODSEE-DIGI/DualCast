@@ -82,10 +82,7 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
     private var audioTXCount = 0
     private var audioFramesPerSecond: Int = 30
     /// Buffers SCK audio into frame-aligned chunks matching the video cadence.
-    private let audioFrameBuffer = AudioFrameBuffer()
-    private let audioPumpLock = NSLock()
-    private var audioPumpRunning = false
-    private var audioPumpThread: Thread?
+    private var audioFrameBuffer = AudioFrameBuffer()
     #if DEBUG
     private func audioDebugLog(_ message: String) {
         let line = "\(Date()): TX \(message)\n"
@@ -176,12 +173,6 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
         try await stream.startCapture()
         isRunning = true
         if configuration.capturesSystemAudio {
-            audioFrameBuffer.configure(
-                channelCount: 2,
-                sampleRate: 48000,
-                framesPerSecond: configuration.framesPerSecond
-            )
-            startAudioPump(sender: sender, framesPerSecond: configuration.framesPerSecond)
             Self.logger.info("Started capture for '\(configuration.ndiSourceName, privacy: .public)' with system audio")
         }
         reportStats(force: true)
@@ -190,7 +181,6 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
     func stop() async {
         guard isRunning else { return }
         isRunning = false
-        audioPumpLock.withLock { audioPumpRunning = false }
 
         do {
             try await stream?.stopCapture()
@@ -209,62 +199,6 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
         audioQueue.async { [audioFrameBuffer] in
             audioFrameBuffer.reset()
         }
-    }
-
-    /// Dedicated steady-clock pump: sends one `frameSampleCount` FLTP frame
-    /// every `1/framesPerSecond` seconds, so the transmitted audio rate is a
-    /// constant 48,000 samples/s regardless of SCK callback burstiness.
-    private func startAudioPump(sender: NDISender, framesPerSecond: Int) {
-        audioPumpLock.lock()
-        guard !audioPumpRunning else { audioPumpLock.unlock(); return }
-        audioPumpRunning = true
-        audioPumpLock.unlock()
-
-        let thread = Thread { [weak self] in
-            guard let self else { return }
-            let interval = 1.0 / Double(framesPerSecond)
-            var next = Date().addingTimeInterval(interval)
-            var lastFrame: [Float]?
-            var tx = 0
-
-            while self.isAudioPumpRunning() {
-                let channels = self.audioFrameBuffer.activeChannels
-                let frameSize = self.audioFrameBuffer.frameSampleCount
-                if channels > 0, frameSize > 0 {
-                    let frame = self.audioFrameBuffer.takeFrame() ?? lastFrame
-                    if let frame, frame.count >= frameSize * channels {
-                        lastFrame = frame
-                        frame.withUnsafeBufferPointer { buffer in
-                            sender.send(
-                                fltpPlanarData: buffer.baseAddress!,
-                                channelCount: channels,
-                                sampleRate: 48000,
-                                sampleCount: frameSize
-                            )
-                        }
-                        tx += 1
-                        if tx % 100 == 1 {
-                            Self.logger.debug("Audio pump frame #\(tx) samples=\(frameSize) ch=\(channels) rate=48000")
-                        }
-                    }
-                }
-                next = next.addingTimeInterval(interval)
-                let delay = next.timeIntervalSinceNow
-                if delay > 0 {
-                    Thread.sleep(forTimeInterval: delay)
-                } else if delay < -0.05 {
-                    next = Date().addingTimeInterval(interval)
-                }
-            }
-        }
-        thread.name = "DualCastAudioPump:\(displayID)"
-        thread.stackSize = 256 * 1024
-        audioPumpThread = thread
-        thread.start()
-    }
-
-    private func isAudioPumpRunning() -> Bool {
-        audioPumpLock.withLock { audioPumpRunning }
     }
 
     /// Non-blocking NDI status poll. Safe to call from a detached task.
@@ -445,9 +379,43 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
             sampleRate: sampleRate,
             framesPerSecond: audioFramesPerSecond
         )
-        // SCK's callback cadence is irregular; the steady-clock audio pump
-        // drains this buffer at exactly framesPerSecond * frameSampleCount.
-        audioFrameBuffer.append(planar: UnsafePointer(planar), sampleCount: sampleCount)
+        // Drain ALL complete frames from this SCK chunk, not just one: SCK
+        // delivers audio in irregular bursts, so emitting one frame per
+        // callback created 100-200 ms gaps followed by bursts on the wire.
+        let frames = audioFrameBuffer.append(planar: UnsafePointer(planar), sampleCount: sampleCount)
+        let frameSampleCount = audioFrameBuffer.frameSampleCount
+
+        for frame in frames {
+            // Verify the buffered frame is not silent before sending.
+            var bufferedPeak: Float = 0
+            for channel in 0..<channelCount {
+                var channelPeak: Float = 0
+                vDSP_maxmgv(
+                    frame.withUnsafeBufferPointer { $0.baseAddress!.advanced(by: channel * frameSampleCount) },
+                    1,
+                    &channelPeak,
+                    vDSP_Length(frameSampleCount)
+                )
+                bufferedPeak = max(bufferedPeak, channelPeak)
+            }
+
+            frame.withUnsafeBufferPointer { frameBuffer in
+                sender.send(
+                    fltpPlanarData: frameBuffer.baseAddress!,
+                    channelCount: channelCount,
+                    sampleRate: sampleRate,
+                    sampleCount: frameSampleCount
+                )
+            }
+
+            audioTXCount += 1
+            if audioTXCount % 100 == 1 || bufferedPeak == 0 {
+                Self.logger.debug("Sent audio frame #\(self.audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
+                #if DEBUG
+                audioDebugLog("frame #\(audioTXCount) samples=\(frameSampleCount) ch=\(channelCount) rate=\(sampleRate) peak=\(bufferedPeak)")
+                #endif
+            }
+        }
     }
 
     private func ensureAudioPlanarCapacity(floats: Int) {
@@ -510,89 +478,85 @@ extension DisplayCapture: SCStreamOutput {
 
 // MARK: - Audio frame buffer
 
-/// Thread-safe planar Float32 jitter buffer between SCK's irregular audio
-/// callbacks and the steady-clock NDI audio pump. SCK writes via `append(_:)`;
-/// the pump reads exactly `frameSampleCount` samples every `1/fps` seconds so
-/// the transmitted audio rate is a constant 48,000 samples/s with no wobble.
+/// Accumulates planar Float32 samples and emits complete NDI-sized frames.
+/// NDI receivers (especially OBS) are happiest when audio arrives in chunks
+/// that match the video frame cadence. SCK delivers arbitrary chunks, so we
+/// buffer them and send one frame worth at a time.
 private final class AudioFrameBuffer: @unchecked Sendable {
-    private let lock = NSLock()
     private var channels: [[Float]] = []
     private var channelCount: Int = 0
     private var sampleRate: Int = 0
     private var framesPerSecond: Int = 30
 
-    /// Keep at most ~3 frames (~100 ms) queued; drop oldest with a crossfade
-    /// if SCK delivers a large catch-up burst.
-    private static let maxBufferedFrames = 3
+    /// Maximum queued audio before dropping oldest whole frames (~200 ms at
+    /// 30 fps). Keeps latency bounded if SCK delivers a large catch-up burst.
+    private static let maxBufferedFrames = 6
+    private static let maxFramesPerAppend = 8
 
-    var frameSampleCount: Int { lock.withLock { max(1, sampleRate / framesPerSecond) } }
-    var activeChannels: Int { lock.withLock { channelCount } }
+    var frameSampleCount: Int { max(1, sampleRate / framesPerSecond) }
 
     func configure(channelCount: Int, sampleRate: Int, framesPerSecond: Int) {
-        lock.withLock {
-            guard channelCount > 0, sampleRate > 0, framesPerSecond > 0 else { return }
-            if channelCount != self.channelCount || sampleRate != self.sampleRate || framesPerSecond != self.framesPerSecond {
-                self.channelCount = channelCount
-                self.sampleRate = sampleRate
-                self.framesPerSecond = framesPerSecond
-                channels = Array(repeating: [], count: channelCount)
-            }
+        guard channelCount > 0, sampleRate > 0, framesPerSecond > 0 else { return }
+        if channelCount != self.channelCount || sampleRate != self.sampleRate || framesPerSecond != self.framesPerSecond {
+            self.channelCount = channelCount
+            self.sampleRate = sampleRate
+            self.framesPerSecond = framesPerSecond
+            channels = Array(repeating: [], count: channelCount)
         }
     }
 
-    /// Append one planar SCK chunk ([ch0][ch1]...).
-    func append(planar: UnsafePointer<Float>, sampleCount: Int) {
-        lock.withLock {
-            guard sampleCount > 0, channelCount > 0 else { return }
+    /// Append planar samples and drain all complete frames as NDI FLTP buffers
+    /// ([ch0 frame][ch1 frame]... per frame). SCK audio arrives in irregular
+    /// bursts; emitting every complete frame immediately keeps the network
+    /// stream at a steady 48 kHz instead of gapping and bunching up.
+    func append(planar: UnsafePointer<Float>, sampleCount: Int) -> [[Float]] {
+        guard sampleCount > 0, channelCount > 0 else { return [] }
+
+        for channel in 0..<channelCount {
+            let source = UnsafeBufferPointer(start: planar.advanced(by: channel * sampleCount), count: sampleCount)
+            channels[channel].append(contentsOf: source)
+        }
+
+        let frameSize = frameSampleCount
+        let bufferedFrames = channels[0].count / frameSize
+        if bufferedFrames > Self.maxBufferedFrames {
+            let drop = (bufferedFrames - Self.maxBufferedFrames) * frameSize
+            let fade = 64
             for channel in 0..<channelCount {
-                let source = UnsafeBufferPointer(start: planar.advanced(by: channel * sampleCount), count: sampleCount)
-                channels[channel].append(contentsOf: source)
-            }
-            let frameSize = max(1, sampleRate / framesPerSecond)
-            let bufferedFrames = channels[0].count / frameSize
-            if bufferedFrames > Self.maxBufferedFrames {
-                let drop = (bufferedFrames - Self.maxBufferedFrames) * frameSize
-                let fade = 64
-                for channel in 0..<channelCount {
-                    let count = channels[channel].count
-                    let toDrop = min(drop, count)
-                    if toDrop > fade && count > toDrop + fade {
-                        let lastTail = channels[channel][toDrop - 1]
-                        for i in 0..<fade {
-                            let a = Float(i) / Float(fade)
-                            channels[channel][toDrop + i] =
-                                lastTail * (1 - a) + channels[channel][toDrop + i] * a
-                        }
+                let count = channels[channel].count
+                let toDrop = min(drop, count)
+                if toDrop > fade && count > toDrop + fade {
+                    // Crossfade from the last discarded sample into the first
+                    // kept samples so a rare backlog trim is inaudible.
+                    let lastTail = channels[channel][toDrop - 1]
+                    for i in 0..<fade {
+                        let a = Float(i) / Float(fade)
+                        channels[channel][toDrop + i] =
+                            lastTail * (1 - a) + channels[channel][toDrop + i] * a
                     }
-                    channels[channel].removeFirst(toDrop)
                 }
+                channels[channel].removeFirst(toDrop)
             }
         }
-    }
 
-    /// Pop one NDI FLTP frame ([ch0 frame][ch1 frame]...), or nil if not enough
-    /// samples have arrived yet.
-    func takeFrame() -> [Float]? {
-        lock.withLock {
-            let frameSize = max(1, sampleRate / framesPerSecond)
-            guard channelCount > 0, channels.count == channelCount,
-                  channels.allSatisfy({ $0.count >= frameSize }) else { return nil }
+        var frames: [[Float]] = []
+        while frames.count < Self.maxFramesPerAppend,
+              channels.allSatisfy({ $0.count >= frameSize }) {
             var frame = [Float]()
             frame.reserveCapacity(frameSize * channelCount)
             for channel in 0..<channelCount {
                 frame.append(contentsOf: channels[channel].prefix(frameSize))
                 channels[channel].removeFirst(frameSize)
             }
-            return frame
+            frames.append(frame)
         }
+        return frames
     }
 
     /// Discard any partial samples (called on stop to avoid stale audio).
     func reset() {
-        lock.withLock {
-            for index in channels.indices {
-                channels[index].removeAll(keepingCapacity: false)
-            }
+        for index in channels.indices {
+            channels[index].removeAll(keepingCapacity: false)
         }
     }
 }
