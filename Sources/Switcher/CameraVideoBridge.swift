@@ -205,6 +205,10 @@ final class CameraVideoBridge: @unchecked Sendable {
             }
             guard loopback else { close(new); return }
 
+            // A closed peer must not kill the host app with SIGPIPE on send().
+            var noSigPipe: Int32 = 1
+            _ = setsockopt(new, SOL_SOCKET, SO_NOSIGPIPE,
+                           UnsafeRawPointer(&noSigPipe), socklen_t(MemoryLayout<Int32>.size))
             // Blocking send with a 500 ms cap: a stalled client is evicted
             // (a partial write would corrupt framing, so timeouts must drop).
             var tv = timeval(tv_sec: 0, tv_usec: 500_000)
