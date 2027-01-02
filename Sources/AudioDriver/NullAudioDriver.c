@@ -1305,7 +1305,13 @@ static OSStatus	NullAudio_SetPlugInPropertyData(AudioServerPlugInDriverRef inDri
 		const Float32* src = (const Float32*)CFDataGetBytePtr(data);
 		UInt64 write = atomic_load_explicit(&gRingWrite, memory_order_relaxed);
 		UInt64 read = atomic_load_explicit(&gRingRead, memory_order_acquire);
-		UInt64 free = kDualCastRingCapacity - (write - read);
+		// Guard against unsigned underflow if the consumer stalled long enough
+		// for write - read to exceed capacity; otherwise free wraps to ~2^64,
+		// writes overrun unread samples, and the ring can desync into a loop.
+		UInt64 queued = write - read;
+		if(queued >= kDualCastRingCapacity)
+			return kAudioHardwareNoError;
+		UInt64 free = kDualCastRingCapacity - queued;
 		if(count > free) count = (UInt32)free;
 		for(UInt32 i = 0; i < count; ++i)
 			gRing[(write + i) & kDualCastRingMask] = src[i];
