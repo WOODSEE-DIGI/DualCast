@@ -126,6 +126,8 @@ struct SwitcherContentView: View {
                 Text("Active slot NDI audio is sent only to the “DualCast Audio” input device. Switcher never plays to your speakers — mix, mute, and monitor in Meld.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Toggle("Monitor to headphones (bypass Meld)", isOn: $manager.audioMonitorEnabled)
+                    .font(.caption)
                 HStack(spacing: 10) {
                     Text("Output Gain").font(.caption).foregroundStyle(.secondary)
                     Slider(value: $manager.audioGain, in: 0...4, step: 0.05)

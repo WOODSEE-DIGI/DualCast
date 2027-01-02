@@ -163,6 +163,7 @@ targets:
         LSMinimumSystemVersion: "14.0"
         NSHumanReadableCopyright: "woodsee"
         NSLocalNetworkUsageDescription: "DualCast Switcher discovers and receives NDI sources from other devices on your local network."
+        NSMicrophoneUsageDescription: "DualCast Switcher needs microphone access to monitor the virtual audio input through your headphones."
         NSBonjourServices:
           - _ndi._tcp
           - _ndi._udp

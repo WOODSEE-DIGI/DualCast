@@ -105,6 +105,9 @@ final class DualCastAudioFeed {
 
         let chunkFloats = chunk * 2
         var pcm = [Float](repeating: 0, count: chunkFloats)
+        var lastPcm = [Float](repeating: 0, count: chunkFloats)
+        var concealTicks = 0
+        var hasAudio = false
 
         while !stopFlag {
             lock.lock()
@@ -114,19 +117,27 @@ final class DualCastAudioFeed {
                 readIndex = (readIndex + available - Self.targetBacklogFloats) % capacity
                 available = Self.targetBacklogFloats
             }
-            // Never pad a short chunk with silence: a partial/zero-filled push
-            // makes the driver's sample clock stutter (audible scratchiness).
-            // Skip this tick instead; the ~64 ms jitter buffer covers it.
-            let shouldPush = available >= chunkFloats + 1024
+            // On a brief NDI shortage, hold the previous 10.7 ms chunk for at
+            // most two ticks (packet-loss concealment) instead of inserting a
+            // hard silence gap; longer outages stay silent rather than looping.
+            let shouldPush = available >= chunkFloats
+            var useConcealment = false
             if shouldPush {
                 for i in 0..<chunkFloats {
                     pcm[i] = ring[(readIndex + i) % capacity]
                 }
                 readIndex = (readIndex + chunkFloats) % capacity
+                lastPcm = pcm
+                hasAudio = true
+                concealTicks = 0
+            } else if hasAudio, concealTicks < 2 {
+                pcm = lastPcm
+                useConcealment = true
+                concealTicks += 1
             }
             lock.unlock()
 
-            if shouldPush {
+            if shouldPush || useConcealment {
                 let cfData = CFDataCreate(kCFAllocatorDefault,
                                           UnsafeRawPointer(pcm).assumingMemoryBound(to: UInt8.self),
                                           chunkFloats * MemoryLayout<Float>.size)

@@ -69,6 +69,22 @@ final class SwitcherManager {
         didSet { driverFeed.setGain(audioGain) }
     }
 
+    /// Optional local headphone monitoring, OFF by default. Reads DualCast
+    /// Audio (Virtual) and plays it straight to the default output device,
+    /// bypassing Meld entirely. Never changes system volume or mute.
+    var audioMonitorEnabled: Bool = UserDefaults.standard.bool(forKey: "switcher.audioMonitor") {
+        didSet {
+            UserDefaults.standard.set(audioMonitorEnabled, forKey: "switcher.audioMonitor")
+            if audioMonitorEnabled {
+                if !audioMonitor.start() {
+                    errorMessage = "Could not start headphone monitoring."
+                }
+            } else {
+                audioMonitor.stop()
+            }
+        }
+    }
+
     /// Shared so the app delegate's menu-bar status item can observe the same
     /// state the SwiftUI UI renders.
     static let shared = SwitcherManager()
@@ -82,6 +98,7 @@ final class SwitcherManager {
     /// Meld's "DualCast Audio (Virtual)" input device carries live audio.
     /// Switcher never renders audio to the system output / speakers.
     private nonisolated(unsafe) let driverFeed: DualCastAudioFeed
+    private let audioMonitor = AudioMonitor()
 
     /// Crash-bisect switches. The app is sandboxed, so `defaults write` from
     /// Terminal lands in the wrong plist — read env vars instead (launch the
@@ -130,6 +147,8 @@ final class SwitcherManager {
         outputName = defaults.string(forKey: DefaultsKey.outputName) ?? "DualCast Active Display"
         syncCameraExtensionAssignments()
         registerHotkeys()
+        // Observers do not run during init; restore persisted monitor state.
+        if audioMonitorEnabled { _ = audioMonitor.start() }
     }
 
     // MARK: - Bootstrap
