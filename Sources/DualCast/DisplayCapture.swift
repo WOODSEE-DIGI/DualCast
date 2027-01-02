@@ -40,6 +40,13 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
         /// Only one display pipeline should have this enabled — macOS has no
         /// concept of per-display audio.
         var capturesSystemAudio: Bool = false
+        /// Linear gain applied to captured system audio before NDI send.
+        var audioGain: Float = 1.0
+    }
+
+    /// Written on the main actor when the user adjusts gain, read on `audioQueue`.
+    private var audioGain: Float = 1.0 {
+        didSet { audioFrameBuffer.setGain(audioGain) }
     }
 
     /// Seconds between preview thumbnails pushed to the UI.
@@ -172,6 +179,7 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
 
         try await stream.startCapture()
         isRunning = true
+        audioGain = configuration.audioGain
         if configuration.capturesSystemAudio {
             Self.logger.info("Started capture for '\(configuration.ndiSourceName, privacy: .public)' with system audio")
         }
@@ -199,6 +207,11 @@ final class DisplayCapture: NSObject, @unchecked Sendable {
         audioQueue.async { [audioFrameBuffer] in
             audioFrameBuffer.reset()
         }
+    }
+
+    /// Adjusts audio gain on a live capture without restarting the stream.
+    func setAudioGain(_ gain: Float) {
+        audioGain = gain
     }
 
     /// Non-blocking NDI status poll. Safe to call from a detached task.
@@ -487,6 +500,11 @@ private final class AudioFrameBuffer: @unchecked Sendable {
     private var channelCount: Int = 0
     private var sampleRate: Int = 0
     private var framesPerSecond: Int = 30
+    private var gain: Float = 1.0
+
+    func setGain(_ gain: Float) {
+        self.gain = max(0, min(4, gain))
+    }
 
     /// Maximum queued audio before dropping oldest whole frames (~200 ms at
     /// 30 fps). Keeps latency bounded if SCK delivers a large catch-up burst.
@@ -514,7 +532,12 @@ private final class AudioFrameBuffer: @unchecked Sendable {
 
         for channel in 0..<channelCount {
             let source = UnsafeBufferPointer(start: planar.advanced(by: channel * sampleCount), count: sampleCount)
-            channels[channel].append(contentsOf: source)
+            if gain == 1 {
+                channels[channel].append(contentsOf: source)
+            } else {
+                let g = gain
+                channels[channel].append(contentsOf: source.map { $0 * g })
+            }
         }
 
         let frameSize = frameSampleCount

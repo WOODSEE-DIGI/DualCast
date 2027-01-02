@@ -25,6 +25,7 @@ struct ContentView: View {
     @Environment(StreamManager.self) private var manager
     @AppStorage(SectionKey.displays.defaultsKey) private var displaysCollapsed = false
     @AppStorage(SectionKey.cameras.defaultsKey) private var camerasCollapsed = false
+    @State private var selectedDisplay: DisplaySelection?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,6 +67,10 @@ struct ContentView: View {
                 .padding(.bottom, 12)
         }
         .frame(minWidth: 760, minHeight: 600)
+        .sheet(item: $selectedDisplay) { selection in
+            DisplayDetailView(displayID: selection.id)
+                .environment(manager)
+        }
     }
 
     // MARK: - Section content
@@ -81,6 +86,9 @@ struct ContentView: View {
                 audioLevel: manager.audioLevels[display.id] ?? 0,
                 onToggleAudio: {
                     Task { await manager.setAudioDisplay(display.id) }
+                },
+                onOpenDetail: {
+                    selectedDisplay = DisplaySelection(id: display.id)
                 }
             ) {
                 Task {
@@ -344,6 +352,7 @@ private struct DisplayRowView: View {
     let carriesAudio: Bool
     let audioLevel: Float
     let onToggleAudio: () -> Void
+    let onOpenDetail: () -> Void
     let onToggleStreaming: () -> Void
 
     var body: some View {
@@ -368,6 +377,12 @@ private struct DisplayRowView: View {
                           : "Attach system audio to this stream")
 
                     Spacer()
+
+                    Button(action: onOpenDetail) {
+                        Label("Settings", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Open settings for this display")
 
                     if display.stats.onProgram {
                         badge("LIVE", .red)
@@ -584,5 +599,135 @@ private struct CameraRowView: View {
             .padding(.vertical, 2)
             .background(Capsule().fill(color))
             .foregroundStyle(.white)
+    }
+}
+
+// MARK: - Per-display detail page
+
+private struct DisplaySelection: Identifiable {
+    let id: CGDirectDisplayID
+}
+
+private struct DisplayDetailView: View {
+    @Environment(StreamManager.self) private var manager
+    @Environment(\.dismiss) private var dismiss
+    let displayID: CGDirectDisplayID
+
+    private var displayIndex: Int? {
+        manager.displays.firstIndex(where: { $0.id == displayID })
+    }
+
+    var body: some View {
+        Group {
+            if let index = displayIndex {
+                @Bindable var manager = manager
+                detail(for: $manager.displays[index])
+            } else {
+                ContentUnavailableView("Display Not Found", systemImage: "display.2")
+            }
+        }
+        .frame(minWidth: 560, minHeight: 520)
+    }
+
+    @ViewBuilder
+    private func detail(for display: Binding<StreamManager.DisplayItem>) -> some View {
+        let item = display.wrappedValue
+        let carriesAudio = manager.audioDisplayID == item.id
+        let gain = item.audioGain
+        let db = gain > 0 ? String(format: "%+.1f dB", 20 * log10(gain)) : "-∞ dB"
+
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Image(systemName: "display.2").font(.title)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).font(.title2).bold()
+                    Text("NDI source: \(item.ndiName)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+
+            Divider()
+
+            if let preview = manager.previews[item.id] {
+                Image(decorative: preview, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxHeight: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+            } else {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.black.opacity(0.5))
+                    .frame(height: 180)
+                    .overlay(Text("No preview").foregroundStyle(.secondary))
+            }
+
+            HStack(spacing: 16) {
+                Label(item.isStreaming ? "Streaming" : "Not streaming",
+                      systemImage: item.isStreaming ? "dot.radiowaves.left.and.right" : "pause.circle")
+                    .foregroundStyle(item.isStreaming ? .green : .secondary)
+                Text("\(item.nativeWidth)×\(item.nativeHeight) → \(item.stats.outputWidth)×\(item.stats.outputHeight)")
+                    .foregroundStyle(.secondary)
+                if item.isStreaming {
+                    Text(String(format: "%.0f fps · %d frames · %d receivers",
+                                item.stats.framesPerSecond, item.stats.framesSent, item.stats.connections))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Audio").font(.headline)
+
+                Toggle("Carry system audio on this display's stream", isOn: Binding(
+                    get: { carriesAudio },
+                    set: { _ in Task { await manager.setAudioDisplay(item.id) } }
+                ))
+                .disabled(!carriesAudio && manager.audioDisplayID != nil && !item.isStreaming)
+
+                HStack(spacing: 12) {
+                    Text("Gain").foregroundStyle(.secondary)
+                    Slider(value: Binding(
+                        get: { Double(gain) },
+                        set: { manager.setAudioGain(for: item.id, gain: Float($0)) }
+                    ), in: 0...4, step: 0.05)
+                    Text(db)
+                        .font(.callout.monospacedDigit())
+                        .frame(width: 76, alignment: .trailing)
+                }
+                .disabled(!carriesAudio)
+
+                Text("Applies to this display's system audio before NDI send. Live — no restart needed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 0)
+
+            HStack {
+                if let error = item.error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Spacer()
+                Button(item.isStreaming ? "Stop" : "Start") {
+                    Task {
+                        if item.isStreaming {
+                            await manager.stop(id: item.id)
+                        } else {
+                            await manager.start(id: item.id)
+                        }
+                    }
+                }
+                .controlSize(.large)
+                .disabled(!item.isEnabled && !item.isStreaming)
+            }
+        }
+        .padding(24)
     }
 }

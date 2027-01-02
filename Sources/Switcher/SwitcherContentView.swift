@@ -116,15 +116,26 @@ struct SwitcherContentView: View {
     }
 
     private var virtualAudioBanner: some View {
-        HStack {
+        @Bindable var manager = manager
+        return HStack(spacing: 14) {
             Image(systemName: "waveform.circle.fill")
                 .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Virtual Audio — DualCast Audio (Virtual)")
                     .font(.callout.weight(.semibold))
                 Text("Active slot NDI audio is sent only to the “DualCast Audio” input device. Switcher never plays to your speakers — mix, mute, and monitor in Meld.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Text("Output Gain").font(.caption).foregroundStyle(.secondary)
+                    Slider(value: $manager.audioGain, in: 0...4, step: 0.05)
+                        .frame(width: 180)
+                    Text(manager.audioGain > 0
+                         ? String(format: "%+.1f dB", 20 * log10(manager.audioGain))
+                         : "-∞ dB")
+                        .font(.caption.monospacedDigit())
+                        .frame(width: 64, alignment: .trailing)
+                }
             }
             Spacer()
         }

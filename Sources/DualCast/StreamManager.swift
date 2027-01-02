@@ -33,6 +33,8 @@ final class StreamManager {
         var isStreaming: Bool = false
         var stats: CaptureStats = CaptureStats()
         var error: String? = nil
+        /// Per-display linear audio gain (0...4), persisted by display ID.
+        var audioGain: Float = 1.0
     }
 
     var displays: [DisplayItem] = []
@@ -196,14 +198,7 @@ final class StreamManager {
             scDisplays = Dictionary(
                 uniqueKeysWithValues: content.displays.map { ($0.displayID, $0) }
             )
-            ownWindows = content.windows.filter {
-                $0.owningApplication?.bundleIdentifier == ownBundleID
-            }
-            let desktopIconLayer = Int(CGWindowLevelForKey(.desktopIconWindow))
-            desktopIconWindows = content.windows.filter {
-                $0.owningApplication?.bundleIdentifier == "com.apple.finder" &&
-                $0.windowLayer == desktopIconLayer
-            }
+            updateWindowExclusions(from: content)
             globalError = nil
 
             displays = content.displays.map { display in
@@ -213,7 +208,8 @@ final class StreamManager {
                     name: name,
                     nativeWidth: display.width,
                     nativeHeight: display.height,
-                    ndiName: "DualCast \(name)"
+                    ndiName: "DualCast \(name)",
+                    audioGain: Self.loadAudioGain(for: display.displayID)
                 )
                 // Preserve streaming state and user edits across refreshes.
                 if let existing = displays.first(where: { $0.id == display.displayID }) {
@@ -222,6 +218,7 @@ final class StreamManager {
                     item.isStreaming = existing.isStreaming
                     item.stats = existing.stats
                     item.error = existing.error
+                    item.audioGain = existing.audioGain
                 }
                 return item
             }.sorted { $0.name < $1.name }
@@ -255,6 +252,33 @@ final class StreamManager {
     func requestCameraPermission() async {
         _ = await AVCaptureDevice.requestAccess(for: .video)
         await refresh()
+    }
+
+    /// Re-query SCShareableContent for current SCWindow identities before
+    /// building a capture filter. SCWindow IDs are snapshot-scoped; reusing
+    /// stale ones makes the exclusion list silently miss the DualCast window.
+    private func refreshWindowExclusions() async {
+        guard hideSelf || hideDesktopItems else {
+            ownWindows = []
+            desktopIconWindows = []
+            return
+        }
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: true
+        ) else { return }
+        updateWindowExclusions(from: content)
+    }
+
+    private func updateWindowExclusions(from content: SCShareableContent) {
+        let ownBundleID = Bundle.main.bundleIdentifier
+        ownWindows = content.windows.filter {
+            $0.owningApplication?.bundleIdentifier == ownBundleID
+        }
+        let desktopIconLayer = Int(CGWindowLevelForKey(.desktopIconWindow))
+        desktopIconWindows = content.windows.filter {
+            $0.owningApplication?.bundleIdentifier == "com.apple.finder" &&
+            $0.windowLayer == desktopIconLayer
+        }
     }
 
     // MARK: - Camera discovery
@@ -320,11 +344,16 @@ final class StreamManager {
         }
 
         do {
+            // SCWindow identities are tied to a single SCShareableContent
+            // snapshot. Re-query immediately before starting the filter so the
+            // exclusion list always contains the live DualCast window(s).
+            await refreshWindowExclusions()
             let configuration = DisplayCapture.Configuration(
                 ndiSourceName: displays[index].ndiName,
                 maxOutputWidth: streamQuality.maxWidth,
                 maxOutputHeight: streamQuality.maxHeight,
-                capturesSystemAudio: id == audioDisplayID
+                capturesSystemAudio: id == audioDisplayID,
+                audioGain: displays[index].audioGain
             )
             try await pipeline.start(
                 display: scDisplay,
@@ -421,6 +450,25 @@ final class StreamManager {
             await stop(id: affected)
             await start(id: affected)
         }
+    }
+
+    private static func audioGainKey(for id: CGDirectDisplayID) -> String {
+        "dualcast.audioGain.\(id)"
+    }
+
+    private static func loadAudioGain(for id: CGDirectDisplayID) -> Float {
+        let saved = UserDefaults.standard.float(forKey: audioGainKey(for: id))
+        return saved == 0 ? 1.0 : min(4, max(0.1, saved))
+    }
+
+    /// Adjusts per-display audio gain live (no stream restart).
+    func setAudioGain(for id: CGDirectDisplayID, gain: Float) {
+        let clamped = min(4, max(0, gain))
+        UserDefaults.standard.set(clamped, forKey: Self.audioGainKey(for: id))
+        if let index = displays.firstIndex(where: { $0.id == id }) {
+            displays[index].audioGain = clamped
+        }
+        pipelines[id]?.setAudioGain(clamped)
     }
 
     // MARK: - Pipeline callbacks

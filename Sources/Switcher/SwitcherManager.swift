@@ -64,6 +64,11 @@ final class SwitcherManager {
     private(set) var syphonHasClients = 0
     var errorMessage: String?
 
+    /// Linear gain (0...4) applied to the virtual audio input device.
+    var audioGain: Float = UserDefaults.standard.object(forKey: "dualcast.switcher.audioGain") as? Float ?? 1.0 {
+        didSet { driverFeed.setGain(audioGain) }
+    }
+
     /// Shared so the app delegate's menu-bar status item can observe the same
     /// state the SwiftUI UI renders.
     static let shared = SwitcherManager()

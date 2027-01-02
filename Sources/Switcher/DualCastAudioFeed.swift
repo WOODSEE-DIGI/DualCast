@@ -29,6 +29,14 @@ final class DualCastAudioFeed {
     private var ring = [Float](repeating: 0, count: DualCastAudioFeed.capacityFrames * 2)
     private var writeIndex = 0
     private var readIndex = 0
+    /// Linear gain applied to samples entering the virtual audio device.
+    private var gain: Float = UserDefaults.standard.object(forKey: "dualcast.switcher.audioGain") as? Float ?? 1.0
+
+    func setGain(_ gain: Float) {
+        let clamped = max(0, min(4, gain))
+        lock.lock(); self.gain = clamped; lock.unlock()
+        UserDefaults.standard.set(clamped, forKey: "dualcast.switcher.audioGain")
+    }
     private var worker: Thread?
     nonisolated(unsafe) private var stopFlag = false
     nonisolated(unsafe) private var stopSemaphore = DispatchSemaphore(value: 0)
@@ -47,8 +55,9 @@ final class DualCastAudioFeed {
             // Drop the oldest samples rather than overwrite unread data.
             readIndex = (readIndex + overflow) % capacity
         }
+        let g = gain
         for i in 0..<floats {
-            ring[(writeIndex + i) % capacity] = pcm[i]
+            ring[(writeIndex + i) % capacity] = pcm[i] * g
         }
         writeIndex = (writeIndex + floats) % capacity
         lock.unlock()
